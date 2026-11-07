@@ -189,7 +189,8 @@ export function createMcpSession(controller, store) {
             ...TOOL_DEFINITIONS.map((tool) => ({
                 name: tool.name,
                 description: tool.description,
-                inputSchema: tool.inputSchema
+                inputSchema: tool.inputSchema,
+                ...(tool.annotations ? { annotations: tool.annotations } : {})
             })),
             OPEN_CONSOLE_TOOL,
             REUSE_CONSOLE_TOOL,

@@ -68,7 +68,7 @@ roles:
     agent_lifecycle: reuse
   # Inline example: initially identical to the bundled Analyst.
   analyst:
-    backend: codex-cli
+    harness: pi
     model: gpt-6-astra
     model_provider: openai
     reasoning_effort: xhigh

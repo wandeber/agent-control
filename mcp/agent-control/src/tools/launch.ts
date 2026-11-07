@@ -3,6 +3,7 @@ import { resolveAdminKey } from "../core/identity.js";
 import { observeLaunchCoordinator, prepareLaunchOwner } from "../core/launch-context.js";
 import { launchWorker, startDetachedWatch } from "../cli/worker.js";
 import type { EventType } from "../core/types.js";
+import { defaultWorkerBackend } from "../core/harnesses.js";
 
 export function requesterOptions(input: Record<string, unknown>) {
   return { requesterThreadId: input.requester_thread_id as string | undefined,
@@ -11,7 +12,7 @@ export function requesterOptions(input: Record<string, unknown>) {
 }
 
 export async function launchWorkerTool(controller: AgentController, input: Record<string, unknown>) {
-  return launchWorker({ backend: String(input.backend ?? (input.profile ? "codex-cli" : "codex-thread")), title: String(input.title),
+  return launchWorker({ backend: String(input.backend ?? defaultWorkerBackend(input.profile as string | undefined)), title: String(input.title),
     prompt: input.prompt as string | undefined, promptFile: input.prompt_file as string | undefined,
     phase: String(input.phase ?? "task"), role: input.role as string | undefined,
     repo: (input.repo_dir as string | undefined) ?? process.cwd(), runId: input.run_id as string | undefined,

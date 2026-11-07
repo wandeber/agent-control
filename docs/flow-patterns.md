@@ -25,7 +25,7 @@ the state machine.
 ## Shared Agent Definitions
 
 A role can reference a shared bundled agent key or a personal agent definition
-UUID. Referenced roles use `codex-cli` and inherit the definition's instructions,
+UUID. Referenced roles use their selected harness (Pi by default) and inherit the definition's instructions,
 model, provider, reasoning effort, and capability configuration:
 
 ```yaml
@@ -44,7 +44,7 @@ roles:
 `agent_ref` cannot be combined with role `prompt`, `prompt_ref`, or `prompt_path`,
 an incompatible backend, or a pre-existing step `agent_id`. Steps may still supply
 their own phase instructions. Inline roles remain supported; `model_provider`
-currently requires `codex-cli` because other adapters cannot retain that override.
+is supported by Pi and Codex harness roles; the selected provider/model must be available for that executor.
 
 Explicit role settings override the shared definition. Project settings in
 `.agents/models.toml` override those role settings for `model`, `model_provider`,
@@ -62,7 +62,7 @@ snapshot. `fresh_per_step`, explicit owner recovery, and new package attempts
 create new execution snapshots from the same pinned definition. Package workers
 support both `codex-cli` and inline `codex-thread` roles.
 
-Read-only phases support `codex-cli` and `codex-thread`. CLI continuation receives
+Read-only phases support registered process-sandboxed harnesses, including Pi on macOS and Codex. CLI continuation receives
 the current flow and step identities and the requested sandbox; writable phases
 also receive the flow runtime directory for handoff artifacts.
 

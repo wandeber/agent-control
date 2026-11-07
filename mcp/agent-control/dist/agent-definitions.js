@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { agentConversationThreadId } from "./core/agent-conversation-identity.js";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { AgentDefinitionCatalog, configureAgentDefinitionSchema, deleteAgentDefinitionSchema } from "./core/agent-definitions.js";
 import { compileAgentConfiguration, loadAgentDefinitionInventory } from "./core/agent-definition-inventory.js";
@@ -8,6 +8,7 @@ import { currentCodexThreadId } from "./core/caller-context.js";
 import { resolveAdminKey, verifyAdminKey } from "./core/identity.js";
 import { EVENT_TYPES } from "./core/types.js";
 import { launchWorker } from "./cli/worker.js";
+import { definitionHarness, getHarness } from "./core/harnesses.js";
 export const agentDefinitionListSchema = z.object({}).strict();
 export const agentDefinitionGetSchema = z.object({
     definition_id: z.string().uuid().optional(),
@@ -107,7 +108,7 @@ export class AgentDefinitionService {
         const configuredAgent = compileAgentConfiguration(selected.definition, selected.revision, inventory, repoDir);
         const baseAuth = deps.authOptions({ allowStoredAdminKey: true });
         const launch = await launchWorker({
-            backend: "codex-cli",
+            backend: getHarness(definitionHarness(selected.definition)).backend,
             title: parsed.title ?? selected.definition.name,
             prompt: parsed.prompt,
             promptFile: parsed.prompt_file,
@@ -118,7 +119,7 @@ export class AgentDefinitionService {
             runId: parsed.run_id,
             sandbox: parsed.sandbox,
             approvalPolicy: parsed.approval_policy,
-            model: selected.definition.model,
+            model: getHarness(definitionHarness(selected.definition)).portableResources ? `${selected.definition.model_provider}/${selected.definition.model}` : selected.definition.model,
             reasoningEffort: selected.definition.reasoning_effort,
             outputArtifact: parsed.output_artifact,
             inputHandoffsJson: parsed.input_handoffs === undefined
@@ -186,15 +187,7 @@ export function managedAgentsForThread(controller, threadId) {
             return agent.backend_handle?.thread_id === threadId &&
                 (agent.work_generation > 0 || !["observer", "orchestrator"].includes(agent.role ?? ""));
         }
-        if (agent.backend !== "codex-cli" || typeof agent.backend_handle?.dir !== "string")
-            return false;
-        try {
-            const state = JSON.parse(readFileSync(join(agent.backend_handle.dir, "state.json"), "utf8"));
-            return state.thread_id === threadId;
-        }
-        catch {
-            return false;
-        }
+        return ["codex-cli", "pi-rpc"].includes(agent.backend) && agentConversationThreadId(agent) === threadId;
     });
 }
 function parseInput(schema, value) {

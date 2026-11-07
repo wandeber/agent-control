@@ -419,7 +419,7 @@ describe("run observation", () => {
       beforeStart = subscriptions.length === EVENT_TYPES.length;
       return { backend: "codex-thread", id: agent.agent_id, data: { thread_id: agent.agent_id } };
     };
-    const launched = await handleTool(controller, "worker_launch", { title: "Quick review", prompt: "Review only", repo_dir: directory, watch: false }) as any;
+    const launched = await handleTool(controller, "worker_launch", { backend: "codex-thread", title: "Quick review", prompt: "Review only", repo_dir: directory, watch: false }) as any;
     expect(beforeStart).toBe(true);
     expect(launched.observer).toMatchObject({ thread_id: "user-thread", event_types: [...EVENT_TYPES], delivery: "wait" });
     expect(controller.listAgents({ runId: launched.run_id }).filter(a => a.backend_handle?.thread_id === "user-thread")).toHaveLength(1);

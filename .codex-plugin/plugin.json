@@ -1,7 +1,7 @@
 {
   "name": "agent-control",
-  "version": "0.2.32",
-  "description": "Local agent control plane for reusable configured agents, declarative flows, Codex orchestration, supervision, and live inspection through MCP, CLI, and a native console.",
+  "version": "0.3.0",
+  "description": "Local agent control plane for reusable Pi and Codex agents, declarative flows, supervision, and live inspection through MCP, CLI, and a native console.",
   "author": {
     "name": "wandeber",
     "url": "https://github.com/wandeber"
@@ -12,6 +12,7 @@
   "keywords": [
     "agents",
     "codex",
+    "pi",
     "subagents",
     "opencode",
     "mcp",
@@ -24,7 +25,7 @@
   "interface": {
     "displayName": "Agent Control",
     "shortDescription": "Configured agents, declarative flows, and live supervision",
-    "longDescription": "A deterministic local control plane and native Codex console for running declarative flows, bridging root-owned Codex subagent v2 actions, supervising Codex and OpenCode workers, recording artifacts and transitions, polling only cheap external status, visualizing agent relationships, exposing compact local API/WebSocket state, and delivering durable event subscriptions with renewable waits and explicit acknowledgement. Find and converse with existing project tasks, attach their sessions and the requester to a shared run, and use native Codex communication when Agent Control is unavailable. Create reusable named agents with individual Codex models, instructions, and ordered plugin, skill, and MCP selections; configure and launch them from the console or tools.",
+    "longDescription": "A deterministic local control plane and native Codex console for running declarative flows, bridging root-owned Codex subagent v2 actions, supervising Pi, Codex and OpenCode workers, recording artifacts and transitions, polling only cheap external status, visualizing agent relationships, exposing compact local API/WebSocket state, and delivering durable event subscriptions with renewable waits and explicit acknowledgement. Find and converse with existing project tasks, attach their sessions and the requester to a shared run, and use native Codex communication when Agent Control is unavailable. Create reusable named agents with an independent harness, model/provider, instructions, and ordered plugin, skill, MCP and app selections. New workers default to Pi, with explicit compatibility checks, process isolation and authenticated portable tools; existing executions retain their original session and route.",
     "developerName": "wandeber",
     "category": "Developer Tools",
     "capabilities": [

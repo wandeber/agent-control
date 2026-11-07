@@ -35,6 +35,7 @@ import {
   hasAgentPatch,
   inheritAgentCapabilities,
   mcpRows,
+  modelForHarness,
   pluginRows,
   replaceAgentCapabilities,
   selectAgentModel,
@@ -228,14 +229,17 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
   useEffect(() => registerRefresh(() => { void refreshAndReapply(); }), [refreshAndReapply, registerRefresh]);
 
   const selected = catalog?.agents.find(agent => agent.definition_id === selectedId) ?? null;
-  const selectedModel = selected ? inventory?.models.find(model => model.id === selected.model && model.model_provider === selected.model_provider) : undefined;
+  const selectedHarness = selected?.harness ?? "pi";
+  const harnessInventory = inventory ? { ...inventory, models: inventory.models.map(model => modelForHarness(model, selectedHarness)) } : null;
+  const harness = inventory?.harnesses?.find(entry => entry.id === selectedHarness);
+  const selectedModel = selected ? harnessInventory?.models.find(model => model.id === selected.model && model.model_provider === selected.model_provider) : undefined;
   const requestedEffort = Boolean(selectedModel?.run_validation_required && !selectedModel.supported_reasoning_efforts.some(effort => effort.trim()));
   const filteredAgents = catalog?.agents.filter(agent => {
     const needle = query.trim().toLocaleLowerCase();
     return !needle || `${agent.name} ${agent.description} ${agent.model}`.toLocaleLowerCase().includes(needle);
   }) ?? [];
   const unavailableEnabled = selected && inventory
-    ? [...pluginRows(selected, inventory), ...skillRows(selected, inventory), ...mcpRows(selected, inventory)].filter(row => row.enabled && !row.available && !row.required).length
+    ? [...pluginRows(selected, inventory), ...skillRows(selected, inventory), ...mcpRows(selected, inventory)].filter(row => row.enabled && (!row.available || row.compatible === false)).length
     : 0;
 
   const scheduleSave = useCallback((definition: AgentDefinition, immediate: boolean) => {
@@ -374,7 +378,7 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
   const blocked = actionBusy || saveState !== "saved";
   // Section navigation stays available while inventory loads or needs a retry.
   if (!catalog || !inventory) return <SettingsLayout section="agents" onSelect={navigateSettings}>
-    {loading && !catalog ? <ScreenState icon={<Bot size={34} />} title="Loading agents…" detail="Reading the catalog and current Codex inventory." />
+    {loading && !catalog ? <ScreenState icon={<Bot size={34} />} title="Loading agents…" detail="Reading the catalog and available harness capabilities." />
       : <ScreenState icon={<Unplug size={34} />} title="Agents unavailable" detail={issue?.message ?? "The catalog could not be loaded."} action={<button className="agent-secondary-button" onClick={() => void loadInitial()}>Try again</button>} />}
   </SettingsLayout>;
 
@@ -395,7 +399,8 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
         {launchOpen ? <div className="agent-launch" role="dialog" aria-label={`Run ${selected.name}`}><div className="agent-launch-heading"><div><strong>Run {selected.name}</strong><p>{projectDir ?? "Current Agent Control project"}</p></div><button className="agent-secondary-button" disabled={launching} onClick={() => setLaunchOpen(false)}>Cancel</button></div><textarea autoFocus value={launchPrompt} aria-label="Task prompt" placeholder="Describe the task for this agent…" onChange={event => { setLaunchPrompt(event.target.value); setLaunchError(null); }} />{launchError ? <p className="agent-launch-error" role="alert">{launchError}</p> : null}<div className="agent-launch-footer"><span>Uses the saved provider, model, effort, and capabilities.</span><button className="agent-primary-button" disabled={launching || !launchPrompt.trim()} onClick={() => void launchAgent()}>{launching ? <span className="agent-spinner" /> : <Play size={13} />}{launching ? "Starting…" : "Start agent"}</button></div></div> : null}
         {deleteConfirm && !selected.bundled_key ? <div className="agent-confirm" role="alertdialog" aria-label={`Delete ${selected.name}`}><div><strong>Delete “{selected.name}”?</strong><p>This removes the saved definition. Existing workers are unchanged.</p></div><div><button className="agent-secondary-button" onClick={() => setDeleteConfirm(false)}>Cancel</button><button className="agent-primary-button agent-delete-confirm" disabled={blocked} onClick={() => void deleteAgent()}>Delete agent</button></div></div> : null}
         {issue ? <IssueBanner issue={issue} onRetry={issue.autosave && !issue.conflict ? () => { setIssue(null); queue.retry(); } : undefined} onRefresh={() => void refreshAndReapply()} /> : null}
-        {!inventory.runtime.compatible ? <div className="agent-runtime-warning" role="status"><AlertTriangle size={16} /><span><strong>Unsupported Codex runtime</strong>{inventory.runtime.compatibility_reason ? ` — ${inventory.runtime.compatibility_reason}` : ""}</span></div> : null}
+        {harness && !harness.runtime.compatible ? <div className="agent-runtime-warning" role="status"><AlertTriangle size={16} /><span><strong>{harness.name} runtime unavailable</strong>{harness.runtime.compatibility_reason ? ` — ${harness.runtime.compatibility_reason}` : ""}</span></div> : null}
+        {selectedModel?.available === false ? <div className="agent-runtime-warning" role="status"><AlertTriangle size={16} /><span>The selected provider/model is incompatible with this harness. Choose a compatible model explicitly.</span></div> : null}
         {unavailableEnabled ? <div className="agent-runtime-warning" role="status"><AlertTriangle size={16} /><span>{unavailableEnabled} enabled {unavailableEnabled === 1 ? "capability is" : "capabilities are"} unavailable. Disable or restore them before launching this agent.</span></div> : null}
 
         <div className="agent-editor-scroll agent-scroll">
@@ -403,15 +408,19 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
             <div className="agent-section-heading"><div><span className="agents-eyebrow">Identity</span><h3 id="agent-identity-heading">Instructions and model</h3></div><button className="agent-secondary-button" type="button" disabled={refreshing || queue.saving} onClick={() => void refreshAndReapply()}>{refreshing ? <span className="agent-spinner" /> : <RefreshCw size={14} />}Refresh inventory</button></div>
             <div className="agent-form-grid">
               <Field label="Name" className="agent-field-full"><input value={selected.name} aria-label="Agent name" onChange={event => updateSelected(agent => ({ ...agent, name: event.target.value }))} /></Field>
+              <Field label="Harness" className="agent-field-full" hint="Pi is the default"><select value={selectedHarness} aria-label="Agent harness" onChange={event => updateSelected(agent => ({ ...agent, harness: event.target.value }), true)}>
+                {!(inventory.harnesses ?? []).some(entry => entry.id === selectedHarness) ? <option value={selectedHarness}>{selectedHarness} (unavailable)</option> : null}
+                {(inventory.harnesses ?? [{ id: "pi", name: "Pi", backend: "pi-rpc", runtime: { compatible: true } }, { id: "codex", name: "Codex", backend: "codex-cli", runtime: { compatible: true } }]).map(entry => <option key={entry.id} value={entry.id}>{entry.name}{entry.runtime.compatible ? "" : " (unavailable)"}</option>)}
+              </select></Field>
               <Field label="Provider"><select value={selected.model_provider} aria-label="Model provider" onChange={event => {
                 const providerId = event.target.value;
-                const nextModel = inventory.models.find(model => (model.available || model.run_validation_required) && model.model_provider === providerId) ?? inventory.models.find(model => model.model_provider === providerId);
+                const nextModel = harnessInventory!.models.find(model => model.available && model.model_provider === providerId);
                 updateSelected(agent => selectAgentModel(agent, nextModel, providerId), true);
-              }}>{withCurrentProvider(inventory, selected.model_provider).map(provider => <option key={provider.id} value={provider.id} disabled={!provider.available}>{provider.name ?? provider.id}{provider.available ? "" : " (unavailable)"}</option>)}</select></Field>
+              }}>{withCurrentProvider(harnessInventory!, selected.model_provider).map(provider => <option key={provider.id} value={provider.id} disabled={!provider.available}>{provider.name ?? provider.id}{provider.available ? "" : " (unavailable)"}</option>)}</select></Field>
               <Field label="Model" hint={selectedModel?.run_validation_required ? "Validated when launched" : undefined}><select value={selected.model} aria-label="Model" onChange={event => {
-                const model = inventory.models.find(item => item.id === event.target.value && item.model_provider === selected.model_provider);
+                const model = harnessInventory!.models.find(item => item.id === event.target.value && item.model_provider === selected.model_provider);
                 updateSelected(agent => selectAgentModel(agent, model), true);
-              }}>{withCurrentModel(inventory, selected).filter(model => model.model_provider === selected.model_provider).map(model => <option key={`${model.model_provider}:${model.id}`} value={model.id} disabled={!model.available && !model.run_validation_required}>{model.display_name ?? model.id}{model.run_validation_required ? " (validated at launch)" : model.available ? "" : " (unavailable)"}</option>)}</select></Field>
+              }}>{withCurrentModel(harnessInventory!, selected).filter(model => model.model_provider === selected.model_provider).map(model => <option key={`${model.model_provider}:${model.id}`} value={model.id} disabled={!model.available}>{model.display_name ?? model.id}{model.run_validation_required ? " (validated at launch)" : model.available ? "" : " (incompatible or unavailable)"}</option>)}</select></Field>
               <Field label="Reasoning effort" hint={requestedEffort ? "Requested · validated at launch" : undefined}>{requestedEffort
                 ? <input key={`${selected.definition_id}:${selected.model_provider}:${selected.model}:${selected.reasoning_effort}`} defaultValue={selected.reasoning_effort} aria-label="Requested reasoning effort" placeholder="Required" onBlur={event => {
                     const effort = event.currentTarget.value.trim();
@@ -421,21 +430,21 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
                     }
                     if (effort !== selected.reasoning_effort) updateSelected(agent => ({ ...agent, reasoning_effort: effort }), true);
                   }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />
-                : <select value={selected.reasoning_effort} aria-label="Reasoning effort" onChange={event => updateSelected(agent => ({ ...agent, reasoning_effort: event.target.value }), true)}>{effortsFor(inventory, selected).map(effort => <option key={effort} value={effort}>{effort}</option>)}</select>}</Field>
+                : <select value={selected.reasoning_effort} aria-label="Reasoning effort" onChange={event => updateSelected(agent => ({ ...agent, reasoning_effort: event.target.value }), true)}>{effortsFor(harnessInventory!, selected).map(effort => <option key={effort} value={effort}>{effort}{selectedModel?.supported_reasoning_efforts.includes(effort) ? "" : " (unsupported)"}</option>)}</select>}</Field>
               <Field label="Description" className="agent-field-full agent-field-description"><textarea rows={2} value={selected.description} aria-label="Agent description" placeholder="What this agent is best at" onChange={event => updateSelected(agent => ({ ...agent, description: event.target.value }))} /></Field>
               <Field label="Instructions" className="agent-field-full"><textarea value={selected.instructions} aria-label="Agent instructions" placeholder="Describe how this agent should work…" onChange={event => updateSelected(agent => ({ ...agent, instructions: event.target.value }))} /></Field>
             </div>
-            <details className="agent-advanced"><summary>Advanced</summary><div><Field label="Skill catalog token budget" hint="Optional · 1–10,000"><input type="number" min={1} max={10000} value={selected.skills_catalog_token_budget ?? ""} placeholder="Inherited" aria-label="Skill catalog token budget" onChange={event => {
+            <details className="agent-advanced"><summary>Advanced</summary><div><Field label="Skill catalog token budget" hint={selectedHarness === "pi" ? "Unsupported in Pi; clear this option before launch" : "Optional · 1–10,000"}><input type="number" min={1} max={10000} value={selected.skills_catalog_token_budget ?? ""} placeholder="Inherited" aria-label="Skill catalog token budget" onChange={event => {
               const raw = event.target.value;
               updateSelected(agent => setBudget(agent, raw));
             }} /></Field><p>Limits the skill catalog metadata included for this agent. Leave empty to inherit the runtime default.</p></div></details>
           </section>
 
           <section className="agent-capabilities" aria-labelledby="agent-capabilities-heading">
-            <div className="agent-section-heading"><div><span className="agents-eyebrow">Capabilities</span><h3 id="agent-capabilities-heading">Available to this agent</h3></div><span className="agent-inventory-meta">{formatRuntimeVersion(inventory.runtime.version)} · {formatRefreshTime(inventory.refreshed_at)}</span></div>
+            <div className="agent-section-heading"><div><span className="agents-eyebrow">Capabilities</span><h3 id="agent-capabilities-heading">Available to this agent</h3></div><span className="agent-inventory-meta">{harness?.name ?? selectedHarness} {harness?.runtime.version ?? ""} · {formatRefreshTime(inventory.refreshed_at)}</span></div>
             <div className="agent-capability-mode">
-              <span>{selected.capabilities_mode === "inherit" ? "Inheriting plugins, skills, and MCP from Codex CLI. Editing a capability creates a custom selection." : "Custom capability selection."}</span>
-              {selected.capabilities_mode !== "inherit" ? <button className="agent-secondary-button" type="button" disabled={actionBusy} onClick={() => updateSelected(inheritAgentCapabilities, true)}>Inherit from Codex</button> : null}
+              <span>{selected.capabilities_mode === "inherit" ? "Inheriting the shared capability inventory. Incompatible selections are reported for the chosen harness." : "Custom capability selection."}</span>
+              {selected.capabilities_mode !== "inherit" ? <button className="agent-secondary-button" type="button" disabled={actionBusy} onClick={() => updateSelected(inheritAgentCapabilities, true)}>Inherit capabilities</button> : null}
             </div>
             <div className="agent-capability-tabs" role="tablist" aria-label="Agent capabilities">
               {(["plugins", "skills", "mcp_servers"] as const).map(kind => {
@@ -468,7 +477,7 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
           {agents.map(agent => {
             const model = inventory.models.find(item => item.id === agent.model && item.model_provider === agent.model_provider);
             return <article key={agent.definition_id} className="settings-entry">
-              <button type="button" className="settings-entry-main" onClick={() => setSelectedId(agent.definition_id)}><span className="agent-avatar agent-avatar-large" aria-hidden="true"><Bot size={19} /></span><span className="settings-entry-copy"><span className="settings-entry-title"><strong title={agent.name}>{agent.name}</strong><small>{model?.display_name ?? agent.model ?? "Provider default"}{agent.reasoning_effort ? ` · ${agent.reasoning_effort}` : ""}</small></span><span className="settings-entry-description">{agent.description}</span></span></button>
+              <button type="button" className="settings-entry-main" onClick={() => setSelectedId(agent.definition_id)}><span className="agent-avatar agent-avatar-large" aria-hidden="true"><Bot size={19} /></span><span className="settings-entry-copy"><span className="settings-entry-title"><strong title={agent.name}>{agent.name}</strong><small>{inventory.harnesses?.find(entry => entry.id === (agent.harness ?? "pi"))?.name ?? agent.harness ?? "Pi"} · {model?.display_name ?? agent.model ?? "Provider default"}{agent.reasoning_effort ? ` · ${agent.reasoning_effort}` : ""}</small></span><span className="settings-entry-description">{agent.description}</span></span></button>
               <button type="button" className="agent-secondary-button" aria-label={`Configure ${agent.name}`} onClick={() => setSelectedId(agent.definition_id)}>Configure</button>
             </article>;
           })}
@@ -500,10 +509,10 @@ function CapabilityList({ kind, rows, query, disabled, onChange }: { kind: Capab
   return <div className="agent-capability-list" role="tabpanel">
     {visibleRows.map(row => {
       const index = rows.findIndex(candidate => candidate.id === row.id);
-      const toggleDisabled = disabled || row.required || (!row.available && !row.enabled);
+      const toggleDisabled = disabled || row.required || ((!row.available || row.compatible === false) && !row.enabled);
       return <div className="agent-capability-row" data-available={row.available} key={row.id}>
         <CapabilityIcon kind={kind} row={row} />
-        <div className="agent-capability-copy"><div><strong>{row.name}</strong>{row.required ? <span className="agent-row-badge"><LockKeyhole size={10} />Required</span> : null}{!row.available ? <span className="agent-row-badge agent-row-unavailable">Unavailable</span> : null}</div><p>{row.description || row.id}</p>{row.meta ? <small>{row.meta}</small> : null}</div>
+        <div className="agent-capability-copy"><div><strong>{row.name}</strong>{row.required ? <span className="agent-row-badge"><LockKeyhole size={10} />Required</span> : null}{!row.available ? <span className="agent-row-badge agent-row-unavailable">Unavailable</span> : null}{row.compatible === false ? <span className="agent-row-badge agent-row-unavailable">Incompatible</span> : null}</div><p>{row.description || row.id}</p>{row.compatibility_reason ? <p>{row.compatibility_reason}</p> : null}{row.meta ? <small>{row.meta}</small> : null}</div>
         <div className="agent-row-order">
           <button type="button" aria-label={`Move ${row.name} up`} title={filtered ? "Clear search to reorder" : "Move up"} disabled={disabled || filtered || index === 0} onClick={() => move(index, -1)}><ArrowUp size={13} /></button>
           <button type="button" aria-label={`Move ${row.name} down`} title={filtered ? "Clear search to reorder" : "Move down"} disabled={disabled || filtered || index === rows.length - 1} onClick={() => move(index, 1)}><ArrowDown size={13} /></button>
@@ -549,7 +558,8 @@ function effortsFor(inventory: AgentDefinitionInventoryResult, definition: Agent
 }
 
 function withCurrentProvider(inventory: AgentDefinitionInventoryResult, current: string) {
-  return inventory.providers.some(provider => provider.id === current) ? inventory.providers : [{ id: current, available: false }, ...inventory.providers];
+  const providers = inventory.providers.map(provider => ({ ...provider, available: provider.available && inventory.models.some(model => model.model_provider === provider.id && model.available) }));
+  return providers.some(provider => provider.id === current) ? providers : [{ id: current, available: false }, ...providers];
 }
 
 function withCurrentModel(inventory: AgentDefinitionInventoryResult, definition: AgentDefinition) {

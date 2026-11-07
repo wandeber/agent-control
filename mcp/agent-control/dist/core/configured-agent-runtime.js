@@ -32,7 +32,8 @@ export function readConfiguredAgentExecutionSnapshot(path, expectedHash, executi
         "model_provider", "reasoning_effort", "executable", "executable_version", "repo_dir",
         "inventory_revision", "execution_agent_id"
     ];
-    if (snapshot.snapshot_version !== 1 ||
+    if ((snapshot.harness !== undefined && (typeof snapshot.harness !== "string" || !snapshot.harness)) ||
+        snapshot.snapshot_version !== 1 ||
         requiredStrings.some((key) => typeof snapshot[key] !== "string") ||
         !Array.isArray(snapshot.plugins) ||
         !Array.isArray(snapshot.skills) ||
@@ -56,27 +57,30 @@ export function readConfiguredAgentExecutionSnapshot(path, expectedHash, executi
     }
     return typed;
 }
-export async function verifyConfiguredAgentThread(client, snapshot, inventory, startResponse, threadId, cwd) {
+export async function verifyConfiguredAgentThread(client, snapshot, inventory, startResponse, threadId, cwd, options = {}) {
     const readiness = [];
     const thread = object(startResponse.thread);
     assertEqual("model", string(startResponse.model) || string(thread.model), snapshot.model);
     assertEqual("model provider", string(startResponse.modelProvider) || string(thread.modelProvider), snapshot.model_provider);
     assertEqual("reasoning effort", string(startResponse.reasoningEffort) || string(thread.reasoningEffort), snapshot.reasoning_effort);
+    const selectedApps = new Set(snapshot.apps.filter((entry) => entry.enabled).map((entry) => entry.id));
     const verificationStartedAt = Date.now();
     const [configResponse, skillsResponse, pluginResponse, , appResponse] = await Promise.all([
         client.request("config/read", { cwd, includeLayers: true }),
         client.request("skills/list", { cwds: [cwd], forceReload: true }),
         collectPages(client, "plugin/list", {
-            cwds: [cwd], forceRefetch: true
+            cwds: [cwd], forceRefetch: false
         }, "marketplaces"),
-        collectPages(client, "mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" }, "data"),
-        collectPages(client, "app/list", { threadId, limit: 200, forceRefetch: true }, "data")
+        collectPages(client, "mcpServerStatus/list", { threadId, detail: options.resources ? "full" : "toolsAndAuthOnly" }, "data"),
+        // Disabled app transports are verified through effective configuration
+        // and MCP isolation, without depending on an unrelated remote app API.
+        selectedApps.size ? collectPages(client, "app/list", { threadId, limit: 200, forceRefetch: false }, "data") : Promise.resolve({ data: [] })
     ]);
     // A native plugin MCP process can appear after the first status response.
     // Read it again after a bounded startup window so an early empty row cannot
     // satisfy isolation verification.
     await waitForMcpIsolationSettle(verificationStartedAt);
-    const mcpResponse = await collectPages(client, "mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" }, "data");
+    const mcpResponse = await collectPages(client, "mcpServerStatus/list", { threadId, detail: options.resources ? "full" : "toolsAndAuthOnly" }, "data");
     const config = object(object(configResponse).config);
     assertEqual("configured model", string(config.model), snapshot.model);
     assertEqual("configured model provider", string(config.model_provider), snapshot.model_provider);
@@ -144,6 +148,12 @@ export async function verifyConfiguredAgentThread(client, snapshot, inventory, s
     }
     const configuredMcp = object(config.mcp_servers);
     const mcpRows = array(mcpResponse.data).map(object);
+    if (!selectedApps.size) {
+        assertEnabled("MCP app transport", "codex_apps", object(configuredMcp.codex_apps).enabled, false);
+        const appTransport = mcpRows.find(row => [row.name, row.serverName, row.id].some(name => name === "codex_apps"));
+        if (appTransport && (Object.keys(object(appTransport.tools)).length || array(appTransport.resources).length || array(appTransport.resourceTemplates).length))
+            isolationFailure("MCP server", "codex_apps");
+    }
     for (const expected of snapshot.mcp_servers) {
         const configured = expected.plugin_id
             ? object(object(object(config.plugins)[expected.plugin_id]).mcp_servers)[expected.name]
@@ -154,7 +164,7 @@ export async function verifyConfiguredAgentThread(client, snapshot, inventory, s
         }
         const row = mcpRows.find((candidate) => [candidate.name, candidate.serverName, candidate.id].some((value) => string(value) === expected.name));
         const tools = object(row?.tools);
-        if (expected.enabled && (!row || row.authStatus === "notLoggedIn" || Object.keys(tools).length === 0)) {
+        if (expected.enabled && (!row || row.authStatus === "notLoggedIn" || (Object.keys(tools).length === 0 && !(options.resources && (array(row.resources).length || array(row.resourceTemplates).length || object(row.serverCapabilities).resources))))) {
             if (expected.name === REQUIRED_AGENT_CONTROL_MCP || object(configured).required === true ||
                 object(configuredMcp[expected.name]).required === true)
                 throw unavailable("mcp_server", expected.name);
@@ -172,6 +182,8 @@ export async function verifyConfiguredAgentThread(client, snapshot, inventory, s
     }
     const selectedMcpNames = new Set(snapshot.mcp_servers
         .filter((entry) => entry.enabled).map((entry) => entry.name));
+    if (options.resources && selectedApps.size)
+        selectedMcpNames.add("codex_apps");
     for (const row of mcpRows) {
         const name = [row.name, row.serverName, row.id].map(string).find(Boolean) ?? "";
         if (Object.keys(object(row.tools)).length > 0 && (!name || !selectedMcpNames.has(name))) {
@@ -184,7 +196,6 @@ export async function verifyConfiguredAgentThread(client, snapshot, inventory, s
     const configuredApps = object(config.apps);
     assertEnabled("app default", "_default", object(configuredApps._default).enabled, false);
     const appRows = array(appResponse.data).map(object);
-    const selectedApps = new Set(snapshot.apps.filter((entry) => entry.enabled).map((entry) => entry.id));
     for (const expected of snapshot.apps) {
         assertEnabled("app", expected.id, object(configuredApps[expected.id]).enabled, expected.enabled);
         const row = appRows.find((candidate) => string(candidate.id) === expected.id);

@@ -24,7 +24,7 @@ vi.mock("../src/core/agent-definition-inventory.js", async importOriginal => ({
 }));
 
 function definition(): AgentDefinition {
-  return { definition_id: "11111111-1111-4111-8111-111111111111", name: "Planner", description: "Shared planner", instructions: "Pinned planning instructions.",
+  return { definition_id: "11111111-1111-4111-8111-111111111111", name: "Planner", harness: "codex", description: "Shared planner", instructions: "Pinned planning instructions.",
     model: "base", model_provider: "provider", reasoning_effort: "high", plugins: [], skills: [], mcp_servers: [],
     created_at: "2026-09-12T00:00:00.000Z", updated_at: "2026-09-12T00:00:00.000Z" };
 }
@@ -80,7 +80,7 @@ describe("shared flow agent definitions", () => {
   });
   it("rejects incompatible backends, external snapshots and existing worker assignments", () => {
     const cfg = config(); cfg.roles!.planner.backend = "codex-thread";
-    expect(() => parseFlowConfig(cfg)).toThrow(/codex-cli/);
+    expect(() => start(cfg)).toThrow(/conflicts/);
     delete cfg.roles!.planner.backend;
     Object.assign(cfg.roles!.planner, { resolved_agent: {} });
     expect(() => parseFlowConfig(cfg)).toThrow(/internal/); expect(() => start(cfg)).toThrow(/internal/);

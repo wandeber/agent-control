@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { ControllerError } from "./errors.js";
 import { verifyAdminKey } from "./identity.js";
 import { currentCodexThreadId } from "./caller-context.js";
+import { agentConversationThreadId } from "./agent-conversation-identity.js";
 import { readCodexSession } from "../adapters/codex-session.js";
 /** Bootstrap local launches without exposing a coordinator token in task text. */
 export function prepareLaunchOwner(controller, input) {
@@ -16,21 +15,10 @@ export function prepareLaunchOwner(controller, input) {
     if (threadId) {
         // App-server workers do not inherit a per-worker MCP token. Recover their
         // existing participant locally, keeping its role and original run requester.
-        const matchesThread = (agent) => {
-            if (agent.backend === "codex-thread")
-                return agent.backend_handle?.thread_id === threadId;
-            if (agent.backend !== "codex-cli" || typeof agent.backend_handle?.dir !== "string")
-                return false;
-            try {
-                return JSON.parse(readFileSync(join(agent.backend_handle.dir, "state.json"), "utf8")).thread_id === threadId;
-            }
-            catch {
-                return false;
-            }
-        };
+        const matchesThread = (agent) => agentConversationThreadId(agent) === threadId;
         // Identify managed workers globally before applying a requested run filter.
         // A nested CLI worker cannot become a new operator by omitting its token.
-        const workers = controller.listAgents().filter(agent => !agent.unregistered_at && matchesThread(agent) && (agent.backend === "codex-cli" || agent.work_generation > 0 || !["observer", "orchestrator"].includes(agent.role ?? "")));
+        const workers = controller.listAgents().filter(agent => !agent.unregistered_at && matchesThread(agent) && ((agent.backend === "codex-cli" || agent.backend === "pi-rpc") || agent.work_generation > 0 || !["observer", "orchestrator"].includes(agent.role ?? "")));
         const candidates = workers.length ? workers : controller.listAgents().filter(agent => !agent.unregistered_at && matchesThread(agent) && agent.role !== "observer" &&
             (input.runId ? agent.run_id === input.runId : agent.role !== "orchestrator"));
         if (candidates.length > 1)

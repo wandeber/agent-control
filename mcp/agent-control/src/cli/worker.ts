@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Command } from "commander";
 import { parseDurationMs } from "../core/duration.js";
 import { defaultControlHome } from "../core/paths.js";
+import { defaultWorkerBackend } from "../core/harnesses.js";
 import type { AgentLinkType, AgentRecord, AgentStartResult, EventType } from "../core/types.js";
 import type { CompiledAgentConfiguration } from "../core/agent-definition-inventory.js";
 import {
@@ -129,7 +130,7 @@ export function registerWorkerCommands(program: Command, deps: CliDeps): void {
   addRequesterOptions(worker
     .command("launch"))
     .description("Register/start a worker, wire optional subscriptions, and optionally arm a detached watcher.")
-    .option("--backend <backend>", "Backend kind; defaults to codex-cli with profile, otherwise codex-thread.")
+    .option("--backend <backend>", "Backend kind, including pi-rpc; defaults to codex-cli with profile, otherwise Pi (pi-rpc).")
     .option("--profile <profile>", "Codex CLI profile for any configured provider/model.")
     .option("--sandbox <sandbox>", "read_only or workspace.")
     .option("--approval-policy <policy>", "On-request approvals in the console for managed Codex workers; defaults unchanged.")
@@ -137,8 +138,8 @@ export function registerWorkerCommands(program: Command, deps: CliDeps): void {
     .option("--repo <dir>", "Repository directory.")
     .option("--repo-dir <dir>", "Repository directory.")
     .option("--dir <dir>", "Repository directory.")
-    .option("--model <model>", "Backend model.")
-    .option("--reasoning-effort <effort>", "Codex-thread reasoning effort (for example max).")
+    .option("--model <model>", "Backend model; pi-rpc requires an exact provider/model identifier.")
+    .option("--reasoning-effort <effort>", "Codex reasoning effort or Pi thinking level (for example high).")
     .requiredOption("--title <title>", "Worker title.")
     .option("--prompt <text>", "Task text for an ad hoc worker; use --prompt-file for a skill-owned canonical prompt.")
     .option("--prompt-file <path>", "Canonical prompt file. Do not use per-run temporary prompt files.")
@@ -175,7 +176,7 @@ export function registerWorkerCommands(program: Command, deps: CliDeps): void {
     .option("--watch-timeout-ms <ms>", "Detached watcher timeout in milliseconds.", parseIntOption)
     .option("--watch-interval-ms <ms>", "Detached watcher refresh interval.", parseIntOption, DEFAULT_WORKER_WATCH_INTERVAL_MS)
     .action(async (options: WorkerLaunchOptions) => {
-      if (options.approvalPolicy && (options.backend ?? (options.profile ? "codex-cli" : "codex-thread")) !== "codex-cli") throw new Error("Interactive codex-thread approvals require MCP worker_launch; CLI profile workers use their detached supervisor.");
+      if (options.approvalPolicy && (options.backend ?? defaultWorkerBackend(options.profile)) !== "codex-cli") throw new Error("Interactive codex-thread approvals require MCP worker_launch; CLI profile workers use their detached supervisor.");
       deps.output(await launchWorker(options, deps));
     });
 }
@@ -217,15 +218,15 @@ export function registerWatchCommands(program: Command, deps: CliDeps): void {
 }
 
 export async function launchWorker(options: WorkerLaunchOptions, deps: CliDeps): Promise<Record<string, unknown>> {
-  options.backend ??= options.profile ? "codex-cli" : "codex-thread";
+  options.backend ??= defaultWorkerBackend(options.profile);
   if (options.approvalPolicy && (options.approvalPolicy !== "on-request" || !["codex-thread", "codex-cli"].includes(options.backend))) throw new Error("Interactive approvals require a managed Codex backend and on-request.");
   if (options.profile && options.backend !== "codex-cli") throw new Error("--profile requires codex-cli.");
-  if (options.sandbox && !["codex-cli", "codex-thread"].includes(options.backend)) throw new Error("--sandbox requires a Codex backend.");
+  if (options.sandbox && !["codex-cli", "codex-thread", "pi-rpc"].includes(options.backend)) throw new Error("--sandbox requires a Codex backend or managed Pi.");
   // Validate the complete handoff envelope before authentication can lead to
   // run/agent registration. Invalid workflow state must never reach a backend.
   const normalizedInputHandoffsJson = parseWorkerInputHandoffs(options.inputHandoffsJson);
-  if (options.reasoningEffort && !["codex-thread", "codex-cli"].includes(options.backend)) {
-    throw new Error("--reasoning-effort is only supported by codex-thread or codex-cli.");
+  if (options.reasoningEffort && !["codex-thread", "codex-cli", "pi-rpc"].includes(options.backend)) {
+    throw new Error("--reasoning-effort is only supported by codex-thread, codex-cli or pi-rpc.");
   }
   const auth = deps.authOptions({ allowStoredAdminKey: true });
   if (Boolean(options.promptFile) === Boolean(options.prompt)) throw new Error("Use exactly one of --prompt-file or --prompt.");

@@ -137,12 +137,12 @@ describe("development-flow-v1 responsibility and routing parity", () => {
     expect(Object.keys(raw.artifacts ?? {}).sort()).toEqual(["analysis", "context", "plan", "uat_guide"]);
     const catalog = new AgentDefinitionCatalog(resolve(import.meta.dirname, "missing-personal-catalog.json"));
     const effective = resolveFlowAgentDefinitions(parseFlowConfig(raw), catalog);
-    expect(raw.roles?.analyst).toMatchObject({ backend: "codex-cli", model: "gpt-6-astra", model_provider: "openai", reasoning_effort: "xhigh", agent_lifecycle: "reuse", prompt_ref: "role_analyst" });
+    expect(raw.roles?.analyst).toMatchObject({ harness: "pi", model: "gpt-6-astra", model_provider: "openai", reasoning_effort: "xhigh", agent_lifecycle: "reuse", prompt_ref: "role_analyst" });
     expect(raw.roles?.analyst.agent_ref).toBeUndefined();
     expect(readFileSync(resolve(import.meta.dirname, "../../../flows/development-flow-v1/roles/analyst.md"), "utf8")).toBe(catalog.resolve("development-analyst").definition.instructions);
     for (const name of ["context", "planner", "implementer", "integrator", "validator", "final_reviewer"]) {
       expect(raw.roles?.[name]).toEqual({ agent_ref: `development-${name.replaceAll("_", "-")}`, agent_lifecycle: "reuse" });
-      expect(effective.roles?.[name]).toMatchObject({ backend: "codex-cli", model_provider: "openai", resolved_agent: { definition: { capabilities_mode: "inherit" } } });
+      expect(effective.roles?.[name]).toMatchObject({ backend: "pi-rpc", model_provider: "openai", resolved_agent: { definition: { capabilities_mode: "inherit" } } });
     }
     expect(Object.keys(raw.prompts ?? {}).filter(name => name.startsWith("role_"))).toEqual(["role_analyst"]);
     expect(effective.roles?.final_reviewer).toMatchObject({ model: "gpt-6.1-sol", reasoning_effort: "xhigh" });

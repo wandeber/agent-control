@@ -70,6 +70,7 @@ function definition(): AgentDefinition {
   return {
     definition_id: "11111111-1111-4111-8111-111111111111",
     name: "Configured",
+    harness: "codex",
     description: "",
     instructions: "Definition sentinel.",
     model: "model",
@@ -84,10 +85,10 @@ function definition(): AgentDefinition {
   };
 }
 
-function verificationFixture(repo = "/project", executable = "/qualified/codex") {
+function verificationFixture(repo = "/project", executable = "/qualified/codex", selected = definition()) {
   const current = inventory(repo);
   current.runtime.executable = executable;
-  const compiled = compileAgentConfiguration(definition(), "catalog", current, repo);
+  const compiled = compileAgentConfiguration(selected, "catalog", current, repo);
   const config = {
     model: compiled.model, model_provider: compiled.model_provider,
     model_reasoning_effort: compiled.reasoning_effort, developer_instructions: compiled.developer_instructions,
@@ -95,7 +96,7 @@ function verificationFixture(repo = "/project", executable = "/qualified/codex")
     plugins: Object.fromEntries(compiled.plugins.map(entry => [entry.id, { enabled: entry.enabled,
       mcp_servers: Object.fromEntries(compiled.mcp_servers.filter(server => server.plugin_id === entry.id)
         .map(server => [server.name, { enabled: server.enabled }])) }])),
-    mcp_servers: Object.fromEntries(compiled.mcp_servers.map(entry => [entry.name, { enabled: entry.enabled }])),
+    mcp_servers: Object.fromEntries([...compiled.mcp_servers.map(entry => [entry.name, { enabled: entry.enabled }]), ...(!compiled.apps.some(app => app.enabled) ? [["codex_apps", { enabled: false }]] : [])]),
     apps: Object.fromEntries([["_default", { enabled: false }], ...compiled.apps.map(entry => [entry.id, { enabled: entry.enabled }])])
   };
   const responses: Record<string, any> = {
@@ -119,6 +120,22 @@ function verificationFixture(repo = "/project", executable = "/qualified/codex")
 }
 
 describe("optional connector startup", () => {
+  it.each(["none", "tools", "resources", "transport"])("does not call the remote app catalog when no app is selected, and guards %s exposure", async leak => {
+    vi.useFakeTimers();
+    const selected = definition(); selected.plugins = [{ id: REQUIRED_AGENT_CONTROL_PLUGIN, enabled: true }];
+    const fixture = verificationFixture("/project", "/qualified/codex", selected);
+    const request = fixture.client.request.getMockImplementation();
+    fixture.client.request.mockImplementation(async (method: string) => {
+      if (method === "app/list") throw new Error("Unrelated remote app API is unavailable.");
+      return request(method);
+    });
+    if (leak === "transport") fixture.config.mcp_servers.codex_apps!.enabled = true;
+    if (leak === "tools" || leak === "resources") fixture.responses["mcpServerStatus/list"].data.push({ name: "codex_apps", tools: leak === "tools" ? { leaked: { name: "unselected.tool" } } : {}, resources: leak === "resources" ? [{ uri: "fixture://unselected" }] : [] });
+    const result = leak === "none" ? expect(fixture.verify()).resolves.toEqual([]) : expect(fixture.verify()).rejects.toMatchObject({ reason: "unsupported_runtime" });
+    await vi.advanceTimersByTimeAsync(3000); await result;
+    expect(fixture.client.request.mock.calls.some(([method]: [string]) => method === "app/list")).toBe(false);
+  });
+
   it("accepts a global plugin toggle only when every effective surface is disabled", async () => {
     vi.useFakeTimers();
     const fixture = verificationFixture();
@@ -519,7 +536,7 @@ describe("configured-agent runtime", () => {
     expect(calls.find((entry) => entry.method === "plugin/list")?.params)
       .not.toHaveProperty("marketplaceKinds");
     expect(calls.filter((entry) => entry.method === "app/list").map((entry) => entry.params.forceRefetch))
-      .toEqual([true, false]);
+      .toEqual([false, false]);
     expect(calls.find((entry) => entry.method === "mcpServerStatus/list")?.params).toMatchObject({
       threadId: "thread", detail: "toolsAndAuthOnly"
     });

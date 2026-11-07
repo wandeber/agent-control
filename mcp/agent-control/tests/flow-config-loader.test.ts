@@ -13,12 +13,12 @@ import { resolveFlowAgentDefinitions } from "../src/core/flow-agent-definitions.
 import { AgentDefinitionCatalog } from "../src/core/agent-definitions.js";
 
 describe("flow config loader", () => {
-  it("loads role-specific Codex defaults while keeping discovery separate from analysis", () => {
+  it("loads model defaults and the Pi harness default while keeping discovery separate from analysis", () => {
     for (const name of ["development-flow-v1", "demo-age-duration"]) {
       const config = resolveFlowAgentDefinitions(parseFlowConfig(loadFlowConfigFile(resolve(import.meta.dirname, "../../../flows", name, "flow.yaml"), { env: {} })), new AgentDefinitionCatalog(resolve(import.meta.dirname, "missing-personal-catalog.json")));
       for (const [role, settings] of Object.entries(config.roles ?? {})) {
         if (role === "orchestrator") continue;
-        expect(settings.backend).toBe(name === "development-flow-v1" ? "codex-cli" : "codex-thread");
+        expect(settings.backend).toBe(name === "development-flow-v1" ? "pi-rpc" : "codex-thread");
         if (role === "final_reviewer" || (name === "development-flow-v1" && ["planner", "implementer", "integrator"].includes(role))) {
           expect(settings.model).toBe("gpt-6.1-sol");
           expect(settings.reasoning_effort).toBe("xhigh");

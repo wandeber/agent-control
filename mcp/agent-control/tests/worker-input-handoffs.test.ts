@@ -15,7 +15,7 @@ const OUTPUT_ARTIFACT = resolve(tmpdir(), "agent-control-worker-input-handoffs-r
 describe("worker launch input handoffs", () => {
   beforeEach(() => { vi.stubEnv("AGENT_CONTROL_ADMIN_KEY", "test-admin-key"); vi.stubEnv("CODEX_THREAD_ID", ""); });
   afterEach(() => vi.unstubAllEnvs());
-  it("defaults CLI workers to Codex Luna Max without an OpenCode server", async () => {
+  it("defaults new CLI workers to Pi without substituting a model or effort", async () => {
     const harness = createCliHarness();
     const program = new Command().name("agentctl").exitOverride();
     registerWorkerCommands(program, harness.deps);
@@ -24,9 +24,9 @@ describe("worker launch input handoffs", () => {
       "--prompt-file", CANONICAL_PROMPT_FILE, "--phase", "analysis",
       "--output-artifact", OUTPUT_ARTIFACT, "--no-watch"
     ], { from: "user" });
-    expect(harness.registerAgent).toHaveBeenCalledWith(expect.objectContaining({ backend: "codex-thread", model: "gpt-6-luna" }));
+    expect(harness.registerAgent).toHaveBeenCalledWith(expect.objectContaining({ backend: "pi-rpc", model: undefined }));
     expect(harness.startAgent).toHaveBeenCalledWith(expect.objectContaining({
-      model: "gpt-6-luna", metadata: { reasoning_effort: "max" }, server: undefined
+      model: undefined, metadata: {}, server: undefined
     }));
   });
 
@@ -40,6 +40,15 @@ describe("worker launch input handoffs", () => {
     const harness = createCliHarness();
     await expect(launchWorker(createLaunchOptions({ backend: "opencode-server", reasoningEffort: "max" }), harness.deps)).rejects.toThrow(/only supported by codex-thread/);
     expect(harness.registerAgent).not.toHaveBeenCalled();
+  });
+
+  it("preserves an explicit Pi provider/model, sandbox and thinking level without Codex defaults", async () => {
+    const harness = createCliHarness();
+    await launchWorker(createLaunchOptions({ backend: "pi-rpc", model: "softec-ai-lab/yoda", sandbox: "read_only", reasoningEffort: "high" }), harness.deps);
+    expect(harness.registerAgent).toHaveBeenCalledWith(expect.objectContaining({ backend: "pi-rpc", model: "softec-ai-lab/yoda" }));
+    expect(harness.startAgent).toHaveBeenCalledWith(expect.objectContaining({
+      model: "softec-ai-lab/yoda", server: undefined, metadata: { sandbox: "read_only", reasoning_effort: "high" }
+    }));
   });
 
   it("renders accepted handoffs exactly once as a dedicated JSON block", async () => {

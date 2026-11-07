@@ -5,6 +5,7 @@ import { CodexThreadAdapter } from "./codex-thread-adapter.js";
 import { CodexSubagentAdapter } from "./codex-subagent-adapter.js";
 import { ManualAdapter } from "./manual-adapter.js";
 import { OpenCodeServerAdapter } from "./opencode-server-adapter.js";
+import { PiRpcAdapter } from "./pi-rpc-adapter.js";
 export class AdapterRegistry {
     adapters = new Map();
     register(adapter) {
@@ -29,6 +30,7 @@ export function createDefaultAdapterRegistry() {
     registry.register(new OpenCodeServerAdapter());
     registry.register(new CodexThreadAdapter());
     registry.register(new CodexCliAdapter());
+    registry.register(new PiRpcAdapter());
     registry.register(new CodexSessionAdapter());
     registry.register(new CodexSubagentAdapter());
     registry.register(new ManualAdapter());

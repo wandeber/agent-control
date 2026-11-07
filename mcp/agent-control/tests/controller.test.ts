@@ -3506,6 +3506,7 @@ describe("AgentController", () => {
         },
         roles: {
           analyst: {
+            backend: "fake",
             prompt_ref: "analyst_role"
           }
         },

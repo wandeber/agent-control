@@ -8,6 +8,11 @@ description: Use when the user wants to design, create, or refine a declarative 
 Use this skill to turn a user's workflow intent into an Agent Control flow
 config. Prefer YAML flow packages for repository-authored flows. Agent Control
 also accepts JSON, but YAML is easier to review for multi-agent workflows.
+New roles without an executor choice default to Pi. Keep harness independent of
+model/provider, preserve explicit backend choices and consult runtime compatibility.
+Saved-agent references use their selected harness. Choose Codex explicitly for
+phases requiring host evidence commands, work packages or other non-portable
+capabilities; never silently change a selected agent to obtain availability.
 
 For transition semantics, notification patterns, artifact handoffs,
 subscriptions, and visual relationship guidance, use the Agent Control flow

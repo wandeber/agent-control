@@ -24,6 +24,7 @@ const patch = {
     name: string("Personal agent name."),
     description: string("Short catalog description."),
     instructions: string("Instructions appended to the inherited developer instructions."),
+    harness: string("Execution harness. Defaults to pi when omitted; explicit codex is preserved."),
     model: string("Configured model id or alias."),
     model_provider: string("Configured provider id."),
     reasoning_effort: string("Reasoning effort supported by the selected model or validated at launch."),

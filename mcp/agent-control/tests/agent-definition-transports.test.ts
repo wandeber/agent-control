@@ -53,6 +53,7 @@ describe("configured-agent transports", () => {
       "agent_definition_launch"
     ]);
     const configure = definitions.find((tool) => tool.name === "agent_definition_configure")!;
+    expect((configure.inputSchema as any).properties.patch.properties.harness.type).toBe("string");
     expect((configure.inputSchema as any).properties.patch.properties.capabilities_mode.enum).toEqual(["inherit", "custom"]);
     expect(configure.schema.parse({ operation: "duplicate", source_id: "11111111-1111-4111-8111-111111111111",
       expected_revision: "0".repeat(64), patch: { name: "Copy" } })).toMatchObject({ source_id: expect.any(String) });
@@ -88,9 +89,11 @@ describe("configured-agent transports", () => {
       expect(configuredResponse.status).toBe(200);
       const configured = await configuredResponse.json() as any;
       expect(configured.definition.name).toBe("HTTP agent");
+      expect(configured.definition.harness).toBe("pi");
 
       const fetched = await (await fetch(`${base}/${configured.definition.definition_id}`, { headers })).json() as any;
       expect(fetched.definition.definition_id).toBe(configured.definition.definition_id);
+      expect(fetched.definition.harness).toBe("pi");
       const conflict = await fetch(`${base}/configure`, {
         method: "POST",
         headers,
@@ -120,6 +123,8 @@ describe("configured-agent transports", () => {
     try {
       await client.connect(transport);
       const tools = await client.listTools();
+      expect(tools.tools.find(tool => tool.name === "backend_list")?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+      expect(tools.tools.find(tool => tool.name === "worker_launch")?.annotations).toBeUndefined();
       expect(tools.tools.filter((tool) => tool.name.startsWith("agent_control_console_agent_definition_")))
         .toHaveLength(6);
       const opened = await call("open_agent_control_console", { screen: "agents", repo_dir: root });

@@ -36,6 +36,19 @@ describe("AgentDefinitionSaveQueue", () => {
     expect(queue.busy).toBe(false);
   });
 
+  it("keeps a newer harness selection while an older autosave completes", async () => {
+    const first = deferred<AgentDefinitionConfigureResult>(), second = deferred<AgentDefinitionConfigureResult>();
+    const save = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const queue = new AgentDefinitionSaveQueue("rev-1", { save, onSaved: vi.fn(), onError: vi.fn(), onStateChange: vi.fn() });
+    queue.enqueue({ ...definition("Agent"), harness: "pi" });
+    queue.enqueue({ ...definition("Agent"), harness: "codex" });
+    const idle = queue.whenIdle();
+    first.resolve({ ...result("rev-2", "Agent"), definition: { ...definition("Agent"), harness: "pi" } });
+    await tick(); expect(save.mock.calls[1]?.[0].harness).toBe("codex");
+    second.resolve({ ...result("rev-3", "Agent"), definition: { ...definition("Agent"), harness: "codex" } });
+    await idle; expect(queue.busy).toBe(false);
+  });
+
   it.each([false, true])("flushes the newest capability snapshot without metadata (return to inherit: %s)", async returnToInheritance => {
     const first = deferred<AgentDefinitionConfigureResult>();
     const requests: ReturnType<typeof saveDefinitionUpdate>[] = [];

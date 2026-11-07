@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ControllerError } from "./errors.js";
+import { DEFAULT_HARNESS, getHarness, harnessForBackend } from "./harnesses.js";
 import type {
   CodexSubagentForkTurns,
   FlowArtifactBindingRecord,
@@ -137,6 +138,7 @@ const codexSubagentOptionsSchema = z.object({
 });
 
 const roleSchema = z.object({
+  harness: z.string().min(1).optional(),
   agent_ref: z.string().trim().min(1).optional(),
   backend: z.string().min(1).optional(),
   model: z.string().nullable().optional(),
@@ -184,6 +186,7 @@ export function parseFlowConfig(value: unknown): FlowConfig {
     });
   }
   const normalized = normalizeCodexSubagentConfig(parsed.data);
+  for (const role of Object.values(normalized.roles ?? {})) if (!role.agent_ref && !role.backend) role.backend = getHarness(role.harness ?? DEFAULT_HARNESS).backend;
   validateFlowConfigReferences(normalized);
   for (const preference of Object.values(normalized.preferences ?? {})) {
     if (preference.step_id && !normalized.steps[preference.step_id]) throw new ControllerError("A step-scoped decision must reference an existing step.", "tool_error");
@@ -218,12 +221,13 @@ function assertSupportedCodexSubagentOptions(value: unknown): void {
     if ("resolved_agent" in role) throw new ControllerError("resolved_agent is internal and cannot be supplied in a public flow config.", "tool_error", { role: roleId });
     if ("agent_ref" in role) {
       if (["prompt", "prompt_ref", "prompt_path"].some(key => key in role)) throw new ControllerError("agent_ref cannot be combined with role prompt, prompt_ref, or prompt_path.", "tool_error", { role: roleId });
-      if (role.backend !== undefined && role.backend !== "codex-cli") throw new ControllerError("agent_ref requires the codex-cli backend.", "unsupported_operation", { role: roleId, backend: role.backend });
+      if (typeof role.backend === "string" && !harnessForBackend(role.backend)) throw new ControllerError("agent_ref requires a registered agent harness backend.", "unsupported_operation", { role: roleId, backend: role.backend });
     }
-    const backend = role.backend ?? (role.agent_ref ? "codex-cli" : undefined);
-    if (role.model_provider && backend !== "codex-cli") throw new ControllerError("model_provider is only supported by codex-cli roles.", "unsupported_operation", { role: roleId });
-    if (role.reasoning_effort && backend !== "codex-thread" && backend !== "codex-cli") {
-      throw new ControllerError("reasoning_effort is only supported by the codex-thread and codex-cli backends; clear it to inherit native settings.", "unsupported_operation", {
+    if (typeof role.harness === "string" && typeof role.backend === "string" && !getHarness(role.harness).backends.includes(role.backend)) throw new ControllerError("Flow role harness and backend conflict.", "capability_unavailable", { role: roleId, harness: role.harness, backend: role.backend });
+    const backend = typeof role.backend === "string" ? role.backend : getHarness(typeof role.harness === "string" ? role.harness : DEFAULT_HARNESS).backend;
+    if (role.model_provider && !harnessForBackend(backend)) throw new ControllerError("model_provider requires a registered agent harness.", "unsupported_operation", { role: roleId });
+    if (role.reasoning_effort && !harnessForBackend(backend)) {
+      throw new ControllerError("reasoning_effort requires a registered agent harness; clear it to inherit native settings.", "unsupported_operation", {
         role: roleId, backend: role.backend ?? null
       });
     }

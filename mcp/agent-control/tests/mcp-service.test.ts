@@ -37,6 +37,13 @@ async function until(check: () => boolean) {
   const deadline = Date.now() + 2_000;
   while (!check()) { if (Date.now() > deadline) throw new Error("Condition not reached"); await new Promise(resolve => setTimeout(resolve, 10)); }
 }
+it("exports safe backend query annotations through the shared MCP SDK transport", async () => {
+  const { client } = await connect();
+  const { tools } = await client.listTools();
+  expect(tools.find(tool => tool.name === "backend_list")?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+  expect(tools.find(tool => tool.name === "worker_launch")?.annotations).toBeUndefined();
+  expect((await client.callTool({ name: "backend_list", arguments: {} })).isError).not.toBe(true);
+});
 it("serves three chats with overlapping request IDs and isolated console ownership", async () => {
   const group = await Promise.all([connect(), connect(), connect()]);
   expect(runtime.sessionCount).toBe(3);

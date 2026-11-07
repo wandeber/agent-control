@@ -176,18 +176,32 @@ describe("agent definition presentation", () => {
     expect(draft.mcp_servers).toEqual([{ name: "agent_control", enabled: true }]);
   });
 
-  it("prefers the available Luna max default without changing saved definitions", () => {
-    const withLuna: AgentDefinitionInventoryResult = {
-      ...inventory,
-      models: [
-        { id: "gpt-6-astra", model_provider: "openai", supported_reasoning_efforts: ["medium", "max"], available: true, catalog_available: true, run_validation_required: false },
-        { id: "gpt-6-luna", model_provider: "openai", supported_reasoning_efforts: ["low", "max"], available: true, catalog_available: true, run_validation_required: false }
-      ],
-      providers: [{ id: "openai", available: true }]
-    };
-    const draft = createAgentDraft(withLuna, [definition]);
-    expect([draft.model_provider, draft.model, draft.reasoning_effort]).toEqual(["openai", "gpt-6-luna", "max"]);
+  it("chooses an available Pi model without rewriting a saved Codex model", () => {
+    const qualified: AgentDefinitionInventoryResult = { ...inventory, models: [
+      { id: "gpt-6-luna", model_provider: "openai", supported_reasoning_efforts: ["max"], available: true, catalog_available: true, run_validation_required: false, compatibility: { pi: { supported: false, reason: "Not configured for Pi" }, codex: { supported: true } } },
+      { id: "yoda", model_provider: "softec", supported_reasoning_efforts: ["max"], reasoning_efforts_by_harness: { pi: ["off"] }, available: true, catalog_available: false, run_validation_required: true, compatibility: { pi: { supported: true } } }
+    ], providers: [{ id: "openai", available: true }, { id: "softec", available: true }] };
+    const draft = createAgentDraft(qualified, [definition]);
+    expect([draft.harness, draft.model_provider, draft.model, draft.reasoning_effort]).toEqual(["pi", "softec", "yoda", "off"]);
     expect(definition.model).toBe("model-1");
+  });
+
+  it("rebases unrelated edits over a remote harness change and preserves explicit incompatible selections", () => {
+    const local = { ...definition, description: "Local description" }, remote = { ...definition, harness: "codex" };
+    expect(applyAgentPatch(remote, changedAgentPatch(local, definition, remote))).toMatchObject({ harness: "codex", description: "Local description" });
+    expect(changedAgentPatch({ ...definition, harness: "codex" }, definition)).toEqual({ harness: "codex" });
+    const capability = { ...inventory.plugins[0]!, compatibility: { pi: { supported: false, reason: "Requires desktop context" } } };
+    const rows = pluginRows({ ...definition, plugins: [{ id: capability.id, enabled: true }] }, { ...inventory, plugins: [capability] });
+    expect(rows[0]).toMatchObject({ enabled: true, compatible: false, compatibility_reason: "Requires desktop context" });
+  });
+
+  it("explains incompatible active plugin children while retaining disabled selections", () => {
+    const plugin = { ...inventory.plugins[1]!, bundled_mcp_servers: [{ name: "desktop", compatibility: { pi: { supported: false, reason: "Requires the owning desktop" } } }] };
+    const selected = { ...definition, plugins: [{ id: plugin.id, enabled: true, mcp_servers: [{ name: "desktop", enabled: true }] }] };
+    expect(pluginRows(selected, { ...inventory, plugins: [plugin] })[0]).toMatchObject({ enabled: true, compatible: false, compatibility_reason: "desktop: Requires the owning desktop" });
+    const disabled = { ...selected, plugins: [{ ...selected.plugins[0]!, mcp_servers: [{ name: "desktop", enabled: false }] }] };
+    expect(pluginRows(disabled, { ...inventory, plugins: [plugin] })[0]).toMatchObject({ enabled: true, compatible: true });
+    expect(editableAgent(disabled).plugins[0]?.mcp_servers).toEqual([{ name: "desktop", enabled: false }]);
   });
 
   it("creates a valid requested effort when only a run-validated external model exists", () => {
@@ -253,6 +267,7 @@ describe("agent definition presentation", () => {
 const definition: AgentDefinition = {
   definition_id: "definition-1",
   name: "Research",
+  harness: "pi",
   description: "",
   instructions: "",
   model: "model-1",

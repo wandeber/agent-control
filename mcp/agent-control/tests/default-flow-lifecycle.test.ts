@@ -80,7 +80,10 @@ beforeEach(() => {
   id = ""; taskPackages = { "value.txt": "work" };
 });
 function startFixture(acceptedContext = acceptance) {
-  const flow = controller.startFlow({ config: loadFlowConfigFile(resolve(import.meta.dirname, "../../../flows/development-flow-v1/flow.yaml"), { env: {} }), runId: coordinator.run.run_id, acceptanceContext: acceptedContext, agentToken: coordinator.agent_token, requesterThreadId: "conversation-thread" });
+  const config = loadFlowConfigFile(resolve(import.meta.dirname, "../../../flows/development-flow-v1/flow.yaml"), { env: {} });
+  // This suite exercises the Codex evidence runner and its permission contract.
+  for (const role of Object.values(config.roles ?? {})) { role.harness = "codex"; role.backend = "codex-cli"; }
+  const flow = controller.startFlow({ config, runId: coordinator.run.run_id, acceptanceContext: acceptedContext, agentToken: coordinator.agent_token, requesterThreadId: "conversation-thread" });
   id = flow.instance.flow_instance_id;
 }
 afterEach(async () => { await controller.dispose(); store.close(); rmSync(root, { recursive: true, force: true }); vi.unstubAllEnvs(); });

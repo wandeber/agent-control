@@ -1,3 +1,4 @@
+import { executionHarness } from "../core/harnesses.js";
 import { toolActivity } from "../core/tool-activity.js";
 import { readCodexSession, sessionUsage } from "./codex-session.js";
 import Database from "../storage/database.js";
@@ -28,6 +29,7 @@ function configuredAgent(value: unknown): CompiledAgentConfiguration | undefined
     ? value as Partial<CompiledAgentConfiguration>
     : {};
   if (
+    executionHarness(candidate) !== "codex" ||
     candidate.snapshot_version !== 1 ||
     typeof candidate.definition_id !== "string" ||
     typeof candidate.model !== "string" ||

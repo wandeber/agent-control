@@ -93,6 +93,7 @@ export const flowConfigJsonSchema = {
       additionalProperties: false,
       properties: {
         agent_ref: { type: "string", minLength: 1, description: "Stable bundled agent key or personal definition UUID. Resolved once when the flow starts." },
+        harness: { type: "string", minLength: 1, description: "Execution harness; defaults to Pi for new work." },
         backend: { type: "string", minLength: 1 },
         model: { type: ["string", "null"] },
         model_provider: { type: "string", minLength: 1 },
@@ -123,7 +124,7 @@ export const flowConfigJsonSchema = {
         prompt_ref: { type: "string", minLength: 1 },
         prompt_path: { type: "string", minLength: 1 }
       },
-      allOf: [{ if: { required: ["agent_ref"] }, then: { properties: { backend: { const: "codex-cli" } }, not: { anyOf: [{ required: ["prompt"] }, { required: ["prompt_ref"] }, { required: ["prompt_path"] }] } } }]
+      allOf: [{ if: { required: ["agent_ref"] }, then: { not: { anyOf: [{ required: ["prompt"] }, { required: ["prompt_ref"] }, { required: ["prompt_path"] }] } } }]
     },
     artifactReference: {
       type: "object",

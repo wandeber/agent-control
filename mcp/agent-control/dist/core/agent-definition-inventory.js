@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -8,8 +8,11 @@ import { CodexAppServerClient } from "../adapters/codex-thread-adapter.js";
 import { capabilityIcon } from "./capability-icons.js";
 import { REQUIRED_AGENT_CONTROL_MCP, REQUIRED_AGENT_CONTROL_PLUGIN } from "./agent-definitions.js";
 import { ControllerError } from "./errors.js";
+import { capabilityCompatibility, definitionHarness, discoverHarnessRuntime, executionHarness, getHarness, listHarnesses } from "./harnesses.js";
+import { readPiModels } from "./pi-inventory.js";
+import { portableProjectInstructions, projectInstructionsText, skillTreeHash } from "./portable-resources.js";
 const inventoryCache = new Map();
-export async function loadAgentDefinitionInventory(repoDir, refresh = false, selectedExecutable) {
+export async function loadAgentDefinitionInventory(repoDir, refresh = false, selectedExecutable, options = {}) {
     const executable = selectedExecutable
         ? resolveExecutable(selectedExecutable)
         : resolveCodexExecutable();
@@ -20,9 +23,46 @@ export async function loadAgentDefinitionInventory(repoDir, refresh = false, sel
         if (cached)
             return cached;
     }
-    const raw = await readRuntime(executable, cwd, refresh);
+    options.signal?.throwIfAborted();
+    const raw = await readRuntime(executable, cwd, false, options.signal);
     const inventory = buildInventory(executable, cwd, raw);
-    await qualifyRuntime(inventory, cwd);
+    const hostConfig = object(raw.config.config);
+    inventory.tool_host_model = { model: string(hostConfig.model) || "gpt-6-luna", provider: string(hostConfig.model_provider) || "openai", effort: string(hostConfig.model_reasoning_effort) || "medium" };
+    await qualifyRuntime(inventory, cwd, options.signal);
+    inventory.harnesses = listHarnesses().map(harness => ({ id: harness.id, name: harness.name, backend: harness.backend,
+        runtime: harness.id === "codex" ? inventory.runtime : discoverHarnessRuntime(harness.id) }));
+    const piRuntime = inventory.harnesses.find(harness => harness.id === "pi").runtime;
+    const piModels = await readPiModels(piRuntime, cwd, options.signal);
+    for (const model of inventory.models) {
+        model.compatibility = { codex: { supported: model.available }, pi: { supported: false, reason: "This model is not available in the configured Pi provider catalog." } };
+        model.reasoning_efforts_by_harness = { codex: model.supported_reasoning_efforts };
+    }
+    for (const piModel of piModels) {
+        let existing = inventory.models.find(model => model.id === piModel.id && model.model_provider === piModel.model_provider);
+        if (!existing) {
+            existing = { ...piModel, compatibility: { codex: { supported: false, reason: "This model is not configured for Codex." } }, reasoning_efforts_by_harness: {} };
+            inventory.models.push(existing);
+        }
+        existing.available ||= piModel.available;
+        existing.compatibility = { ...existing.compatibility, pi: { supported: true } };
+        existing.reasoning_efforts_by_harness = { ...existing.reasoning_efforts_by_harness, pi: piModel.supported_reasoning_efforts };
+    }
+    for (const provider of [...new Set(piModels.map(model => model.model_provider))])
+        if (!inventory.providers.some(entry => entry.id === provider))
+            inventory.providers.push({ id: provider, available: true });
+    for (const [kind, values] of [["plugin", inventory.plugins], ["skill", inventory.skills], ["mcp_server", inventory.mcp_servers], ["app", inventory.apps]]) {
+        for (const capability of values)
+            capability.compatibility = Object.fromEntries(listHarnesses().map(harness => [harness.id, capabilityCompatibility(harness.id, kind, capability)]));
+    }
+    for (const plugin of inventory.plugins) {
+        for (const [kind, children] of [["skill", plugin.bundled_skills], ["mcp_server", plugin.bundled_mcp_servers], ["app", plugin.bundled_apps]]) {
+            for (const child of children)
+                child.compatibility = Object.fromEntries(listHarnesses().map(harness => [harness.id,
+                    kind === "skill" && "runtime_available" in child && child.runtime_available === false && !("installed_available" in child && child.installed_available === true) && harness.portableResources
+                        ? { supported: false, reason: "This bundled skill is not available in the effective runtime catalog." }
+                        : capabilityCompatibility(harness.id, kind, child)]));
+        }
+    }
     inventory.inventory_revision = hashJson({
         runtime: inventory.runtime,
         providers: inventory.providers,
@@ -30,18 +70,26 @@ export async function loadAgentDefinitionInventory(repoDir, refresh = false, sel
         plugins: inventory.plugins,
         skills: inventory.skills,
         mcp_servers: inventory.mcp_servers,
-        apps: inventory.apps
+        apps: inventory.apps,
+        harnesses: inventory.harnesses
     });
     inventoryCache.set(key, inventory);
     return inventory;
 }
 export function compileAgentConfiguration(definition, catalogRevision, inventory, repoDir) {
+    const harnessId = definitionHarness(definition), harness = getHarness(harnessId);
+    const runtime = inventory.harnesses?.find(entry => entry.id === harnessId)?.runtime ?? (harnessId === "codex" ? inventory.runtime : undefined);
+    if (!runtime?.compatible)
+        throw capabilityUnavailable("harness", harnessId, runtime?.compatibility_reason ?? "The selected harness runtime is unavailable.");
+    if (harness.portableResources && definition.skills_catalog_token_budget !== undefined)
+        throw capabilityUnavailable("harness_option", "skills_catalog_token_budget", "Pi does not implement Codex's skill-catalog token budget.");
     const inherit = definition.capabilities_mode === "inherit";
     const model = inventory.models.find((entry) => entry.id === definition.model && entry.model_provider === definition.model_provider);
-    if (!model?.available) {
+    if (!model?.available || model.compatibility?.[harnessId]?.supported === false) {
         throw capabilityUnavailable("model", definition.model);
     }
-    if (model.catalog_available && !model.supported_reasoning_efforts.includes(definition.reasoning_effort)) {
+    const efforts = model.reasoning_efforts_by_harness?.[harnessId] ?? model.supported_reasoning_efforts;
+    if ((harness.portableResources || model.catalog_available) && !efforts.includes(definition.reasoning_effort)) {
         throw capabilityUnavailable("model", definition.model, "The selected reasoning effort is not supported by this catalog model.");
     }
     const selectedPlugins = new Map((inherit ? inventory.plugins.map(entry => ({ id: entry.id, enabled: entry.enabled_by_default })) : definition.plugins).map((entry) => [entry.id, entry.enabled]));
@@ -91,7 +139,8 @@ export function compileAgentConfiguration(definition, catalogRevision, inventory
             id,
             enabled,
             required: id === REQUIRED_AGENT_CONTROL_PLUGIN || inventoryPluginById.get(id)?.required === true,
-            bundled_skills: (inventoryPluginById.get(id)?.bundled_skills ?? []).map((skill) => ({
+            bundled_skills: orderedUnique([...(inherit ? [] : customPlugins.get(id)?.skills?.map(skill => skill.path) ?? []), ...(inventoryPluginById.get(id)?.bundled_skills ?? []).map(skill => skill.path)])
+                .map(path => inventoryPluginById.get(id)?.bundled_skills.find(skill => skill.path === path)).filter((skill) => Boolean(skill)).map((skill) => ({
                 ...skill,
                 enabled: enabled && (inherit ? skill.enabled_by_default !== false : customPlugins.get(id)?.skills?.some(item => item.path === skill.path && item.enabled) ?? true)
             }))
@@ -110,10 +159,18 @@ export function compileAgentConfiguration(definition, catalogRevision, inventory
         const plugin = inventoryPluginById.get(configuredPlugin.id);
         if (!plugin)
             continue;
-        for (const server of plugin.bundled_mcp_servers) {
+        const serverNames = orderedUnique([...(inherit ? [] : customPlugins.get(plugin.id)?.mcp_servers?.map(server => server.name) ?? []), ...plugin.bundled_mcp_servers.map(server => server.name)]);
+        for (const name of serverNames) {
+            const server = plugin.bundled_mcp_servers.find(server => server.name === name);
+            if (!server)
+                continue;
             bundledMcp.set(server.name, { pluginId: plugin.id, rootTransport: server.root_transport === true, enabledByDefault: server.enabled_by_default !== false });
         }
-        for (const app of plugin.bundled_apps) {
+        const appIds = orderedUnique([...(inherit ? [] : customPlugins.get(plugin.id)?.apps?.map(app => app.id) ?? []), ...plugin.bundled_apps.map(app => app.id)]);
+        for (const id of appIds) {
+            const app = plugin.bundled_apps.find(app => app.id === id);
+            if (!app)
+                continue;
             const bundle = bundledApps.get(app.id) ?? { name: app.name, pluginIds: [] };
             if (!bundle.pluginIds.includes(plugin.id))
                 bundle.pluginIds.push(plugin.id);
@@ -150,11 +207,24 @@ export function compileAgentConfiguration(definition, catalogRevision, inventory
     // Installed manifests/configuration establish selection; app metadata and
     // connector authentication describe readiness, which is checked at use time.
     const inherited = inventory.inherited_developer_instructions;
-    const developerInstructions = composeDeveloperInstructions(inherited, definition.instructions);
+    for (const [kind, selected, available] of [
+        ["plugin", plugins.filter(entry => entry.enabled).map(entry => entry.id), inventory.plugins.map(entry => ({ id: entry.id, entry }))],
+        ["skill", [...skills.filter(entry => entry.enabled).map(entry => entry.path), ...plugins.flatMap(entry => entry.bundled_skills.filter(skill => skill.enabled).map(skill => skill.path))], inventory.skills.map(entry => ({ id: entry.path, entry }))],
+        ["mcp_server", mcpServers.filter(entry => entry.enabled).map(entry => entry.name), inventory.mcp_servers.map(entry => ({ id: entry.name, entry }))],
+        ["app", apps.filter(entry => entry.enabled).map(entry => entry.id), inventory.apps.map(entry => ({ id: entry.id, entry }))]
+    ])
+        for (const id of selected) {
+            const child = inventory.plugins.flatMap(plugin => kind === "skill" ? plugin.bundled_skills.map(skill => ({ id: skill.path, compatibility: skill.compatibility })) : kind === "mcp_server" ? plugin.bundled_mcp_servers.map(server => ({ id: server.name, compatibility: server.compatibility })) : kind === "app" ? plugin.bundled_apps.map(app => ({ id: app.id, compatibility: app.compatibility })) : []).find(child => child.id === id);
+            const compatibility = available.find(candidate => candidate.id === id)?.entry.compatibility?.[harnessId] ?? child?.compatibility?.[harnessId] ?? capabilityCompatibility(harnessId, kind, { name: id });
+            if (compatibility?.supported === false)
+                throw capabilityUnavailable(kind, id, compatibility.reason);
+        }
+    const projectInstructions = harness.portableResources ? portableProjectInstructions(repoDir) : [];
+    const developerInstructions = composeDeveloperInstructions([inherited, projectInstructionsText(projectInstructions)].filter(Boolean).join("\n\n"), definition.instructions);
     const overrides = compileOverrides({
-        model: definition.model,
-        modelProvider: definition.model_provider,
-        reasoningEffort: definition.reasoning_effort,
+        model: harness.portableResources ? inventory.tool_host_model?.model ?? definition.model : definition.model,
+        modelProvider: harness.portableResources ? inventory.tool_host_model?.provider ?? definition.model_provider : definition.model_provider,
+        reasoningEffort: harness.portableResources ? inventory.tool_host_model?.effort ?? definition.reasoning_effort : definition.reasoning_effort,
         budget: definition.skills_catalog_token_budget,
         developerInstructions,
         plugins,
@@ -164,6 +234,16 @@ export function compileAgentConfiguration(definition, catalogRevision, inventory
     });
     return {
         snapshot_version: 1,
+        harness: harnessId,
+        ...(harness.portableResources ? { tool_host: { executable: inventory.runtime.executable, ...(existsSync(inventory.runtime.executable) ? { executable_hash: createHash("sha256").update(readFileSync(inventory.runtime.executable)).digest("hex") } : {}), version: inventory.runtime.version,
+                model: inventory.tool_host_model?.model ?? definition.model, provider: inventory.tool_host_model?.provider ?? definition.model_provider, effort: inventory.tool_host_model?.effort ?? definition.reasoning_effort },
+            project_instructions: projectInstructions,
+            resource_fingerprints: orderedUnique([...skills.filter(entry => entry.enabled).map(entry => entry.path), ...plugins.flatMap(entry => entry.bundled_skills.filter(skill => skill.enabled).map(skill => skill.path))]).map(path => { try {
+                return { path, sha256: skillTreeHash(path), tree: true };
+            }
+            catch (error) {
+                throw capabilityUnavailable("skill", path, error instanceof Error ? error.message : "The selected portable skill is unavailable.");
+            } }) } : {}),
         definition_id: definition.definition_id,
         definition_name: definition.name,
         catalog_revision: catalogRevision,
@@ -177,8 +257,8 @@ export function compileAgentConfiguration(definition, catalogRevision, inventory
         ...(definition.skills_catalog_token_budget
             ? { skills_catalog_token_budget: definition.skills_catalog_token_budget }
             : {}),
-        executable: inventory.runtime.executable,
-        executable_version: inventory.runtime.version,
+        executable: runtime.executable,
+        executable_version: runtime.version,
         repo_dir: resolve(repoDir),
         plugins,
         skills,
@@ -203,20 +283,42 @@ export function compiledSnapshotHash(snapshot) {
     return hashJson(snapshot);
 }
 export function refreshCompiledAgentConfiguration(snapshot, inventory) {
-    if (inventory.runtime.executable !== snapshot.executable ||
-        inventory.runtime.version !== snapshot.executable_version) {
+    const harnessId = executionHarness(snapshot), harness = getHarness(harnessId);
+    const runtime = inventory.harnesses?.find(entry => entry.id === harnessId)?.runtime ?? (harnessId === "codex" ? inventory.runtime : undefined);
+    if (runtime?.executable !== snapshot.executable ||
+        runtime?.version !== snapshot.executable_version) {
         throw new ControllerError("Configured-agent continuation runtime changed from its immutable snapshot.", "unsupported_runtime", {
             expected_executable: snapshot.executable,
-            actual_executable: inventory.runtime.executable,
+            actual_executable: runtime?.executable,
             expected_version: snapshot.executable_version,
-            actual_version: inventory.runtime.version
+            actual_version: runtime?.version
         });
     }
     const model = inventory.models.find((entry) => entry.id === snapshot.model && entry.model_provider === snapshot.model_provider && entry.available);
-    if (!model)
+    if (!model || model.compatibility?.[harnessId]?.supported === false)
         throw capabilityUnavailable("model", snapshot.model);
-    if (model.catalog_available && !model.supported_reasoning_efforts.includes(snapshot.reasoning_effort)) {
+    if ((harness.portableResources || model.catalog_available) && !(model.reasoning_efforts_by_harness?.[harnessId] ?? model.supported_reasoning_efforts).includes(snapshot.reasoning_effort)) {
         throw capabilityUnavailable("model", snapshot.model, "The selected reasoning effort is no longer supported by this catalog model.");
+    }
+    if (harness.portableResources) {
+        if (!snapshot.tool_host || snapshot.tool_host.executable !== inventory.runtime.executable || snapshot.tool_host.version !== inventory.runtime.version)
+            throw capabilityUnavailable("tool_host", "codex", "The pinned tool host is unavailable or changed.");
+        if (snapshot.tool_host.executable_hash && (!existsSync(snapshot.tool_host.executable) || createHash("sha256").update(readFileSync(snapshot.tool_host.executable)).digest("hex") !== snapshot.tool_host.executable_hash))
+            throw capabilityUnavailable("tool_host", "codex", "The pinned tool host executable changed.");
+        for (const fingerprint of snapshot.resource_fingerprints ?? []) {
+            if (!existsSync(fingerprint.path) || (fingerprint.tree ? skillTreeHash(fingerprint.path) : createHash("sha256").update(readFileSync(fingerprint.path)).digest("hex")) !== fingerprint.sha256)
+                throw capabilityUnavailable("skill", fingerprint.path, "The selected skill changed after the execution snapshot was created.");
+        }
+        for (const server of snapshot.mcp_servers.filter(entry => entry.enabled)) {
+            const compatibility = capabilityCompatibility(harnessId, "mcp_server", server);
+            if (!compatibility.supported)
+                throw capabilityUnavailable("mcp_server", server.name, compatibility.reason);
+        }
+        for (const plugin of snapshot.plugins.filter(entry => entry.enabled)) {
+            const compatibility = inventory.plugins.find(entry => entry.id === plugin.id)?.compatibility?.[harnessId];
+            if (compatibility?.supported === false)
+                throw capabilityUnavailable("plugin", plugin.id, compatibility.reason);
+        }
     }
     const previousPlugins = new Map(snapshot.plugins.map((entry) => [entry.id, entry.enabled]));
     const inventoryPluginById = new Map(inventory.plugins.map((entry) => [entry.id, entry]));
@@ -335,9 +437,9 @@ export function refreshCompiledAgentConfiguration(snapshot, inventory) {
         }
     }
     const appServerOverrides = compileOverrides({
-        model: snapshot.model,
-        modelProvider: snapshot.model_provider,
-        reasoningEffort: snapshot.reasoning_effort,
+        model: snapshot.tool_host?.model ?? snapshot.model,
+        modelProvider: snapshot.tool_host?.provider ?? snapshot.model_provider,
+        reasoningEffort: snapshot.tool_host?.effort ?? snapshot.reasoning_effort,
         budget: snapshot.skills_catalog_token_budget,
         developerInstructions: snapshot.developer_instructions,
         plugins,
@@ -429,17 +531,17 @@ function compileOverrides(input) {
     }
     return result;
 }
-async function readRuntime(executable, cwd, refresh) {
+async function readRuntime(executable, cwd, refresh, signal) {
     return withAppServer(executable, cwd, [], async (client) => {
         const [configResponse, skillsResponse, pluginResponse, modelResponse] = await Promise.all([
-            client.request("config/read", { cwd, includeLayers: true }),
-            client.request("skills/list", { cwds: [cwd], forceReload: refresh }),
+            inventoryPhase("config/read", () => client.request("config/read", { cwd, includeLayers: true })),
+            inventoryPhase("skills/list", () => client.request("skills/list", { cwds: [cwd], forceReload: refresh })),
             // Use Codex's effective catalog; forcing local resurrects legacy curated installs.
-            collectPages(client, "plugin/list", {
+            inventoryPhase("plugin/list", () => collectPages(client, "plugin/list", {
                 cwds: [cwd],
                 forceRefetch: refresh
-            }, "marketplaces"),
-            collectPages(client, "model/list", {}, "data")
+            }, "marketplaces")),
+            inventoryPhase("model/list", () => collectPages(client, "model/list", {}, "data"))
         ]);
         const config = object(object(configResponse).config);
         const provider = string(config.model_provider) || "openai";
@@ -448,28 +550,34 @@ async function readRuntime(executable, cwd, refresh) {
             // A personal default provider must not hide the public Codex agent defaults.
             // Probe that provider in a separate process; keep capability discovery on
             // the user's effective configuration and never rewrite their config.
-            const models = await withAppServer(executable, cwd, ['model_provider="openai"'], client => collectPages(client, "model/list", {}, "data"));
+            const models = await withAppServer(executable, cwd, ['model_provider="openai"'], client => collectPages(client, "model/list", {}, "data"), signal);
             modelCatalogs.push({ provider: "openai", models });
         }
         const skills = array(object(skillsResponse).data).flatMap((entry) => array(object(entry).skills));
         const marketplaces = array(pluginResponse.marketplaces).map(object);
         const pluginRows = marketplaces.flatMap((entry) => array(entry.plugins).map(object));
         const pluginDetails = new Map();
-        for (const marketplace of marketplaces) {
-            for (const plugin of array(marketplace.plugins).map(object).filter((entry) => entry.installed === true)) {
-                const response = object(await client.request("plugin/read", {
-                    // Remote app aliases differ from the identifier accepted by plugin/read.
-                    pluginName: !string(marketplace.path) && string(plugin.remotePluginId)
-                        ? string(plugin.remotePluginId)
-                        : string(plugin.name),
+        const installed = marketplaces.flatMap(marketplace => array(marketplace.plugins).map(object).filter(plugin => plugin.installed === true).map(plugin => ({ marketplace, plugin })));
+        let nextPlugin = 0;
+        // Discovery calls are independent, but keep a small bound rather than
+        // serializing dozens of remote reads or flooding the account service.
+        await Promise.all(Array.from({ length: Math.min(4, installed.length) }, async () => {
+            for (;;) {
+                const item = installed[nextPlugin++];
+                if (!item)
+                    return;
+                const { marketplace, plugin } = item;
+                const response = object(await inventoryPhase(`plugin/read:${string(plugin.id)}`, () => client.request("plugin/read", {
+                    pluginName: !string(marketplace.path) && string(plugin.remotePluginId) ? string(plugin.remotePluginId) : string(plugin.name),
                     ...(string(marketplace.path) ? { marketplacePath: string(marketplace.path) } : {}),
-                    ...(!string(marketplace.path) && string(marketplace.name)
-                        ? { remoteMarketplaceName: string(marketplace.name) }
-                        : {})
-                }));
+                    ...(!string(marketplace.path) && string(marketplace.name) ? { remoteMarketplaceName: string(marketplace.name) } : {})
+                })));
                 pluginDetails.set(string(plugin.id), object(response.plugin));
             }
-        }
+        }));
+        // Plugin discovery can materialize native/remote skills after the parallel
+        // initial skills/list. Build exclusions from the settled effective catalog.
+        const settledSkills = object(await inventoryPhase("skills/list:after-plugin-discovery", () => client.request("skills/list", { cwds: [cwd], forceReload: true })));
         const appIds = new Set(Object.keys(object(config.apps)).filter((id) => id !== "_default"));
         for (const plugin of pluginRows) {
             for (const app of manifestInfo(object(plugin), skills, pluginDetails.get(string(plugin.id))).apps)
@@ -493,13 +601,13 @@ async function readRuntime(executable, cwd, refresh) {
         }
         return {
             config: object(configResponse),
-            skills: object(skillsResponse),
+            skills: settledSkills,
             plugins: pluginResponse,
             modelCatalogs,
             pluginDetails,
             appMetadata
         };
-    });
+    }, signal);
 }
 function buildInventory(executable, cwd, raw) {
     const config = object(raw.config.config);
@@ -512,11 +620,13 @@ function buildInventory(executable, cwd, raw) {
     const mcpConfig = object(config.mcp_servers);
     for (const plugin of plugins) {
         for (const skill of plugin.bundled_skills) {
-            // Plugin metadata describes installed content. Only skills/list proves
-            // that this executable exposes a skill in the effective session catalog.
+            // Keep actual pre-thread exposure separate from installed declarations:
+            // remote plugins can materialize their skills only at thread/start. The
+            // managed host verifies all selected/excluded skills after that boundary.
             const runtimeSkill = skills.find(entry => string(entry.path) === skill.path);
             skill.runtime_available = Boolean(runtimeSkill);
-            skill.enabled_by_default = Boolean(runtimeSkill) && runtimeSkill.enabled !== false;
+            const explicit = array(object(config.skills).config).map(object).find(entry => entry.path === skill.path);
+            skill.enabled_by_default = typeof explicit?.enabled === "boolean" ? explicit.enabled : runtimeSkill ? runtimeSkill.enabled !== false : skill.installed_available === true && skill.enabled_by_default !== false;
         }
         for (const server of plugin.bundled_mcp_servers) {
             if (hasMcpTransport(object(mcpConfig[server.name])))
@@ -688,19 +798,16 @@ function manifestInfo(row, skills, detail) {
         }
         return {
             root: null,
-            skills: detailSkills,
+            skills: mergePluginSkills(row, installedRoot, detailSkills, skills, array(detail.skills).map(object)),
             mcpServers: array(detail.mcpServers).map(string).filter(Boolean),
             apps: detailApps
         };
     }
-    const root = pluginRoot(row);
+    const root = installedPluginRoot(row) ?? pluginRoot(row);
     if (!root)
-        return { root: null, skills: [], mcpServers: [], apps: [] };
+        return { root: null, skills: mergePluginSkills(row, null, [], skills), mcpServers: [], apps: [] };
     const manifest = readJson(join(root, ".codex-plugin", "plugin.json"));
-    const pluginSkills = skills.filter((entry) => isInside(string(entry.path), root)).map((entry) => ({
-        path: string(entry.path),
-        name: string(entry.name) || basename(dirname(string(entry.path)))
-    }));
+    const pluginSkills = mergePluginSkills(row, root, [], skills);
     const mcpPath = string(manifest.mcpServers)
         ? resolve(root, string(manifest.mcpServers))
         : join(root, ".mcp.json");
@@ -714,7 +821,71 @@ function manifestInfo(row, skills, detail) {
     }));
     return { root, skills: pluginSkills, mcpServers, apps };
 }
-async function qualifyRuntime(inventory, cwd) {
+/** Native plugin summaries can omit skills even when the installed package and
+ * runtime expose them. Keep those exact paths in the plugin allowlist so a
+ * disabled plugin also receives individual skills.config=false overrides. */
+function mergePluginSkills(row, root, declared, runtime, metadata = []) {
+    const result = new Map(declared.map(skill => [skill.path, skill]));
+    const manifest = root ? readJson(join(root, ".codex-plugin", "plugin.json")) : {};
+    const roots = root ? (typeof manifest.skills === "string" ? [manifest.skills] : array(manifest.skills).filter((value) => typeof value === "string"))
+        .map(path => resolve(root, path)).filter(path => isInside(path, root)) : [];
+    for (const skill of runtime) {
+        const path = string(skill.path);
+        const owned = skill.pluginId === row.id || (!skill.pluginId && roots.some(root => isInside(path, root)));
+        if (path && owned)
+            result.set(path, { path, name: string(skill.name) || basename(dirname(path)) });
+    }
+    const visited = new Set();
+    const scan = (path) => {
+        if (!root || !existsSync(path))
+            return;
+        let canonical;
+        try {
+            canonical = realpathSync(path);
+        }
+        catch {
+            return;
+        }
+        if (!isInside(canonical, realpathSync(root)) || visited.has(canonical))
+            return;
+        visited.add(canonical);
+        const file = statSync(path).isFile();
+        if (file && basename(path) !== "SKILL.md")
+            return;
+        const skillPath = file ? path : join(path, "SKILL.md");
+        if (existsSync(skillPath) && statSync(skillPath).isFile() && isInside(realpathSync(skillPath), realpathSync(root))) {
+            if (!result.has(skillPath))
+                result.set(skillPath, { path: skillPath, name: basename(path) });
+            return;
+        }
+        let children;
+        try {
+            children = readdirSync(path, { withFileTypes: true });
+        }
+        catch {
+            return;
+        }
+        for (const child of children.sort((a, b) => a.name.localeCompare(b.name)))
+            if (child.isDirectory() || child.isSymbolicLink())
+                scan(join(path, child.name));
+    };
+    for (const path of roots)
+        scan(path);
+    return [...result.values()].map(skill => {
+        const declaration = metadata.find(entry => entry.path === skill.path || [skill.name, basename(dirname(skill.path))].includes(string(entry.name)));
+        const installed = Boolean(root && existsSync(skill.path) && statSync(skill.path).isFile() && isInside(realpathSync(skill.path), realpathSync(root)));
+        return { ...skill, installed_available: installed, ...(declaration ? { enabled_by_default: declaration.enabled !== false } : {}) };
+    });
+}
+async function inventoryPhase(phase, read) {
+    try {
+        return await read();
+    }
+    catch {
+        throw new ControllerError(`Could not read configured-agent inventory during ${phase}.`, "unsupported_runtime", { phase });
+    }
+}
+async function qualifyRuntime(inventory, cwd, signal) {
     const candidates = inventory.plugins.filter((entry) => entry.enabled_by_default && entry.bundled_skills.some(skill => skill.enabled_by_default));
     const candidate = candidates.find((entry) => !entry.required) ?? candidates[0];
     if (!candidate) {
@@ -726,7 +897,7 @@ async function qualifyRuntime(inventory, cwd) {
             client.request("skills/list", { cwds: [cwd], forceReload: true })
         ]);
         return { config: object(object(config).config), skills: object(skills) };
-    });
+    }, signal);
     const pluginDisabled = object(object(disabled.config.plugins)[candidate.id]).enabled === false;
     const returnedSkills = array(disabled.skills.data).flatMap((entry) => array(object(entry).skills)).map(object);
     const skillsDisabled = candidate.bundled_skills.every((skill) => {
@@ -743,7 +914,7 @@ async function qualifyRuntime(inventory, cwd) {
         });
     }
 }
-async function withAppServer(executable, cwd, overrides, action) {
+async function withAppServer(executable, cwd, overrides, action, signal) {
     const args = [
         "app-server",
         "--listen",
@@ -756,18 +927,25 @@ async function withAppServer(executable, cwd, overrides, action) {
         cwd,
         detached: true
     });
-    const timeout = setTimeout(() => client.close(true), 30_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; client.close(true); }, 90_000);
+    const cancel = () => client.close(true);
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
+        signal?.throwIfAborted();
         await client.initialize();
         return await action(client);
     }
     catch (error) {
+        if (timedOut)
+            throw new ControllerError("Configured-agent inventory exceeded its 90-second discovery deadline.", "timeout", { phase: error instanceof ControllerError ? error.details.phase : "initialize" });
         if (error instanceof ControllerError)
             throw error;
         throw new ControllerError("Could not read configured-agent inventory from Codex app-server.", "unsupported_runtime", { executable, error: error instanceof Error ? error.message : String(error) });
     }
     finally {
         clearTimeout(timeout);
+        signal?.removeEventListener("abort", cancel);
         await client.closeAndWait();
     }
 }

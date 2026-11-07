@@ -585,6 +585,7 @@ export interface FlowPromptReferenceConfig {
 export type FlowAgentLifecycle = "reuse" | "fresh_per_step";
 
 export interface FlowRoleConfig {
+  harness?: string;
   agent_ref?: string;
   /** Internal, immutable selection. Never accepted in a public flow config. */
   resolved_agent?: {

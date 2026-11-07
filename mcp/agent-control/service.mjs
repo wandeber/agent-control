@@ -31,7 +31,7 @@ if (command === "install") {
 <key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array><string>/bin/sh</string><string>${xml(join(packageDir, "run-agent-control-mcp.sh"))}</string><string>--http</string></array>
 <key>WorkingDirectory</key><string>${xml(resolve(packageDir, "../.."))}</string>
-<key>EnvironmentVariables</key><dict><key>AGENT_CONTROL_NODE_BIN</key><string>${xml(process.execPath)}</string><key>AGENT_CONTROL_HOME</key><string>${xml(home)}</string><key>PATH</key><string>${xml(dirname(process.execPath))}:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+<key>EnvironmentVariables</key><dict><key>AGENT_CONTROL_NODE_BIN</key><string>${xml(process.execPath)}</string><key>AGENT_CONTROL_HOME</key><string>${xml(home)}</string><key>PATH</key><string>${xml(dirname(process.execPath))}:/usr/bin:/bin:/usr/sbin:/sbin:${xml(join(homedir(), ".local", "bin"))}</string></dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
 <key>StandardOutPath</key><string>/dev/null</string><key>StandardErrorPath</key><string>${xml(join(home, "mcp-service.log"))}</string>
 </dict></plist>\n`;

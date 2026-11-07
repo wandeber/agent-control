@@ -21,6 +21,7 @@ export interface AgentDefinition {
   name: string;
   description: string;
   instructions: string;
+  harness?: string;
   model: string;
   model_provider: string;
   reasoning_effort: string;
@@ -89,6 +90,7 @@ export interface AgentDefinitionLaunchResult {
 }
 
 interface InventoryCapabilityBase {
+  compatibility?: Record<string, { supported: boolean; reason?: string }>;
   icon_url?: string;
   icon_dark_url?: string;
   required: boolean;
@@ -101,9 +103,9 @@ export interface PluginInventory extends InventoryCapabilityBase {
   name: string;
   description?: string;
   version?: string;
-  bundled_skills: Array<{ path: string; name: string; enabled_by_default?: boolean }>;
-  bundled_mcp_servers: Array<{ name: string; enabled_by_default?: boolean }>;
-  bundled_apps: Array<{ id: string; name: string }>;
+  bundled_skills: Array<{ path: string; name: string; enabled_by_default?: boolean; compatibility?: InventoryCapabilityBase["compatibility"] }>;
+  bundled_mcp_servers: Array<{ name: string; enabled_by_default?: boolean; compatibility?: InventoryCapabilityBase["compatibility"] }>;
+  bundled_apps: Array<{ id: string; name: string; compatibility?: InventoryCapabilityBase["compatibility"] }>;
 }
 
 export interface SkillInventory extends InventoryCapabilityBase {
@@ -119,6 +121,7 @@ export interface McpInventory extends InventoryCapabilityBase {
 }
 
 export interface AgentDefinitionInventoryResult {
+  harnesses?: Array<{ id: string; name: string; backend: string; runtime: { executable: string; version: string; compatible: boolean; compatibility_reason?: string } }>;
   inventory_revision: string;
   refreshed_at: string;
   runtime: { executable: string; version: string; compatible: boolean; compatibility_reason?: string };
@@ -131,6 +134,8 @@ export interface AgentDefinitionInventoryResult {
 }
 
 export interface AgentModelInventory {
+  compatibility?: Record<string, { supported: boolean; reason?: string }>;
+  reasoning_efforts_by_harness?: Record<string, string[]>;
   id: string;
   display_name?: string;
   model_provider: string;
@@ -141,6 +146,8 @@ export interface AgentModelInventory {
 }
 
 export interface CapabilityRow {
+  compatible?: boolean;
+  compatibility_reason?: string;
   id: string;
   name: string;
   description?: string;
@@ -173,6 +180,7 @@ export function editableAgent(definition: AgentDefinition): AgentDefinitionEdita
     name: definition.name,
     description: definition.description,
     instructions: definition.instructions,
+    harness: definition.harness ?? "pi",
     model: definition.model,
     model_provider: definition.model_provider,
     reasoning_effort: definition.reasoning_effort,
@@ -196,6 +204,7 @@ export function changedAgentPatch(current: AgentDefinition, baseline: AgentDefin
   if (current.name !== baseline.name) patch.name = current.name;
   if (current.description !== baseline.description) patch.description = current.description;
   if (current.instructions !== baseline.instructions) patch.instructions = current.instructions;
+  if ((current.harness ?? "pi") !== (baseline.harness ?? "pi")) patch.harness = current.harness ?? "pi";
   if (current.model !== baseline.model) patch.model = current.model;
   if (current.model_provider !== baseline.model_provider) patch.model_provider = current.model_provider;
   if (current.reasoning_effort !== baseline.reasoning_effort) patch.reasoning_effort = current.reasoning_effort;
@@ -252,14 +261,15 @@ function normalizeAgentName(value: string): string {
 }
 
 export function createAgentDraft(inventory: AgentDefinitionInventoryResult, agents: AgentDefinition[]): AgentDefinitionEditable {
-  const preferredModel = inventory.models.find(item => item.id === "gpt-6-luna" && item.model_provider === "openai" && item.available && item.supported_reasoning_efforts.includes("max"));
-  const model = preferredModel ?? inventory.models.find(item => item.available);
+  const harness = "pi";
+  const model = inventory.models.map(item => modelForHarness(item, harness)).find(item => item.available);
   const provider = inventory.providers.find(item => item.id === model?.model_provider && item.available)
     ?? inventory.providers.find(item => item.available);
   return {
     name: uniqueAgentName("New agent", agents),
     description: "",
     instructions: "",
+    harness,
     model: model?.id ?? "",
     model_provider: model?.model_provider ?? provider?.id ?? "",
     reasoning_effort: selectReasoningEffort(model, "", "max"),
@@ -275,8 +285,33 @@ export function selectAgentModel(definition: AgentDefinition, model: AgentModelI
     ...definition,
     model: model.id,
     model_provider: providerId,
-    reasoning_effort: selectReasoningEffort(model, definition.reasoning_effort, "medium")
+    reasoning_effort: selectReasoningEffort(modelForHarness(model, definition.harness ?? "pi"), definition.reasoning_effort, "medium")
   };
+}
+
+export function modelForHarness(model: AgentModelInventory, harness: string): AgentModelInventory {
+  const compatibility = model.compatibility?.[harness];
+  return { ...model, available: model.available && compatibility?.supported !== false,
+    run_validation_required: harness === "pi" && model.compatibility?.pi?.supported === true ? false : model.run_validation_required,
+    supported_reasoning_efforts: model.reasoning_efforts_by_harness?.[harness] ?? model.supported_reasoning_efforts };
+}
+function compatibilityFor(item: Pick<InventoryCapabilityBase, "compatibility"> | undefined, definition: AgentDefinition) {
+  const value = item?.compatibility?.[definition.harness ?? "pi"];
+  return { compatible: value?.supported !== false, compatibility_reason: value?.reason };
+}
+
+function pluginCompatibilityFor(item: PluginInventory | undefined, selection: PluginSelection, definition: AgentDefinition, inventory: AgentDefinitionInventoryResult) {
+  const base = compatibilityFor(item, definition);
+  if (!base.compatible || !item || !(item.required || selection.enabled)) return base;
+  const inherit = definition.capabilities_mode === "inherit", reasons: string[] = [];
+  const add = (id: string, child: Pick<InventoryCapabilityBase, "compatibility">, enabled: boolean) => {
+    const compatibility = compatibilityFor(child, definition);
+    if (enabled && !compatibility.compatible) reasons.push(`${id}: ${compatibility.compatibility_reason ?? "Unsupported by this harness"}`);
+  };
+  for (const child of item.bundled_skills) add(child.path, child, inherit ? child.enabled_by_default !== false : selection.skills?.some(entry => entry.path === child.path && entry.enabled) ?? true);
+  for (const child of item.bundled_mcp_servers) add(child.name, child, inherit ? child.enabled_by_default !== false : selection.mcp_servers?.some(entry => entry.name === child.name && entry.enabled) ?? true);
+  for (const child of item.bundled_apps) add(child.id, child, inherit ? inventory.apps?.find(app => app.id === child.id)?.enabled_by_default === true : selection.apps?.some(entry => entry.id === child.id && entry.enabled) ?? true);
+  return reasons.length ? { compatible: false, compatibility_reason: reasons.join("; ") } : base;
 }
 
 export function selectReasoningEffort(model: AgentModelInventory | undefined, current: string, preferred: "max" | "medium"): string {
@@ -315,7 +350,8 @@ export function pluginRows(definition: AgentDefinition, inventory: AgentDefiniti
       meta: [item?.version, bundled].filter(Boolean).join(" · ") || undefined,
       enabled: item?.required ? true : selection.enabled,
       required: item?.required ?? false,
-      available: item?.available ?? false
+      available: item?.available ?? false,
+      ...pluginCompatibilityFor(item, selection, definition, inventory)
     };
   });
   return [...saved, ...[...items.values()].map(item => ({
@@ -327,7 +363,8 @@ export function pluginRows(definition: AgentDefinition, inventory: AgentDefiniti
     meta: item.version,
     enabled: item.required,
     required: item.required,
-    available: item.available
+    available: item.available,
+    ...pluginCompatibilityFor(item, { id: item.id, enabled: item.required }, definition, inventory)
   }))];
 }
 
@@ -336,7 +373,7 @@ export function skillRows(definition: AgentDefinition, inventory: AgentDefinitio
     definition.capabilities_mode === "inherit"
       ? inventory.skills.map(item => ({ id: item.path, enabled: item.enabled_by_default }))
       : definition.skills.map(item => ({ id: item.path, enabled: item.enabled })),
-    inventory.skills.map(item => ({ id: item.path, name: item.name, description: item.description, icon_url: item.icon_url, icon_dark_url: item.icon_dark_url, meta: item.scope, required: item.required, available: item.available }))
+    inventory.skills.map(item => ({ id: item.path, name: item.name, description: item.description, icon_url: item.icon_url, icon_dark_url: item.icon_dark_url, meta: item.scope, required: item.required, available: item.available, ...compatibilityFor(item, definition) }))
   );
 }
 
@@ -345,7 +382,7 @@ export function mcpRows(definition: AgentDefinition, inventory: AgentDefinitionI
     definition.capabilities_mode === "inherit"
       ? inventory.mcp_servers.map(item => ({ id: item.name, enabled: item.enabled_by_default }))
       : definition.mcp_servers.map(item => ({ id: item.name, enabled: item.enabled })),
-    inventory.mcp_servers.map(item => ({ id: item.name, name: item.display_name ?? item.name, icon_url: item.icon_url, icon_dark_url: item.icon_dark_url, required: item.required, available: item.available }))
+    inventory.mcp_servers.map(item => ({ id: item.name, name: item.display_name ?? item.name, icon_url: item.icon_url, icon_dark_url: item.icon_dark_url, required: item.required, available: item.available, ...compatibilityFor(item, definition) }))
   );
 }
 
@@ -366,7 +403,8 @@ function mergeRows(
       icon_dark_url: item?.icon_dark_url,
       enabled: item?.required ? true : selection.enabled,
       required: item?.required ?? false,
-      available: item?.available ?? false
+      available: item?.available ?? false,
+      compatible: item?.compatible, compatibility_reason: item?.compatibility_reason
     };
   });
   return [...rows, ...[...items.values()].map(item => ({ ...item, enabled: item.required }))];

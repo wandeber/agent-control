@@ -1,3 +1,4 @@
+import { executionHarness } from "../core/harnesses.js";
 import Database from "../storage/database.js";
 import { workerError } from "../core/errors.js";
 import { CodexAppServerClient } from "./codex-thread-adapter.js";
@@ -18,7 +19,8 @@ export async function runInteractiveCliTurn(job, control) {
     let capabilityContext;
     if (job.snapshot_path && job.snapshot_hash) {
         const snapshot = readConfiguredAgentExecutionSnapshot(job.snapshot_path, job.snapshot_hash, job.agent_id);
-        if (snapshot.executable !== job.executable ||
+        if (executionHarness(snapshot) !== "codex" ||
+            snapshot.executable !== job.executable ||
             resolve(snapshot.repo_dir) !== resolve(job.cwd) ||
             snapshot.model !== job.model ||
             snapshot.model_provider !== job.model_provider ||

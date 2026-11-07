@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultControlHome } from "./paths.js";
+import { harnessForBackend } from "./harnesses.js";
 const threadIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cliStatuses = new Set(["running", "queued", "waiting_for_input", "completed", "failed", "stopped", "blocked"]);
 /** CLI thread identity belongs to the supervisor's current execution state,
@@ -8,7 +9,8 @@ const cliStatuses = new Set(["running", "queued", "waiting_for_input", "complete
 export function agentConversationThreadId(agent) {
     if (agent.unregistered_at)
         return null;
-    if (agent.backend !== "codex-cli") {
+    const binding = harnessForBackend(agent.backend)?.conversationState;
+    if (!binding || agent.backend === "codex-thread") {
         // Attached Codex sessions retain their trusted thread binding directly on
         // the handle, just like desktop-owned threads.
         const value = agent.backend === "codex-thread" || agent.backend === "codex-session" ? agent.backend_handle?.thread_id
@@ -24,7 +26,7 @@ export function agentConversationThreadId(agent) {
         // A handle pointing at another execution or a symlinked owner directory
         // cannot borrow that execution's identity.
         const home = realpathSync(defaultControlHome());
-        const expected = join(home, "runs", agent.run_id, "agents", agent.agent_id, "codex-cli");
+        const expected = join(home, "runs", agent.run_id, "agents", agent.agent_id, binding.directory);
         if (realpathSync(resolve(dir)) !== expected)
             return null;
         if (agent.backend_handle?.access_agent_id !== undefined && agent.backend_handle.access_agent_id !== agent.agent_id)
@@ -35,11 +37,11 @@ export function agentConversationThreadId(agent) {
             return null;
         const state = JSON.parse(readFileSync(fd, "utf8"));
         if (!state || typeof state !== "object" || Array.isArray(state) ||
-            typeof state.thread_id !== "string" || !threadIdPattern.test(state.thread_id) ||
+            typeof state[binding.key] !== "string" || !threadIdPattern.test(state[binding.key]) ||
             typeof state.status !== "string" || !cliStatuses.has(state.status) ||
             typeof state.updated_at !== "string" || !Number.isFinite(Date.parse(state.updated_at)))
             return null;
-        return state.thread_id;
+        return state[binding.key];
     }
     catch {
         // Missing, rotating or malformed supervisor state never authenticates a

@@ -1,13 +1,14 @@
 import { resolveAdminKey } from "../core/identity.js";
 import { observeLaunchCoordinator, prepareLaunchOwner } from "../core/launch-context.js";
 import { launchWorker, startDetachedWatch } from "../cli/worker.js";
+import { defaultWorkerBackend } from "../core/harnesses.js";
 export function requesterOptions(input) {
     return { requesterThreadId: input.requester_thread_id,
         requesterEventTypes: input.requester_event_types,
         requesterDelivery: input.requester_delivery };
 }
 export async function launchWorkerTool(controller, input) {
-    return launchWorker({ backend: String(input.backend ?? (input.profile ? "codex-cli" : "codex-thread")), title: String(input.title),
+    return launchWorker({ backend: String(input.backend ?? defaultWorkerBackend(input.profile)), title: String(input.title),
         prompt: input.prompt, promptFile: input.prompt_file,
         phase: String(input.phase ?? "task"), role: input.role,
         repo: input.repo_dir ?? process.cwd(), runId: input.run_id,

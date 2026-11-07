@@ -1,3 +1,4 @@
+import { harnessForBackend } from "./harnesses.js";
 import { projectAgentTimeline } from "./agent-timeline.js";
 import { UserQuestions, type UserQuestionContent, type UserQuestionAnswers } from "./user-questions.js";
 import { CanvasPositionStore, type CanvasPosition } from "./canvas-positions.js";
@@ -1592,7 +1593,7 @@ export class AgentController {
         role: stepConfig.role
       });
     }
-    if (stepConfig.sandbox === "read_only" && backend !== "codex-thread" && backend !== "codex-cli") throw new ControllerError("This backend cannot enforce the configured read-only step sandbox.", "unsupported_operation");
+    if (stepConfig.sandbox === "read_only" && !harnessForBackend(backend)?.processSandbox) throw new ControllerError("This backend cannot enforce the configured read-only step sandbox.", "unsupported_operation");
     this.adapters.get(backend);
     const run = this.getRun(snapshot.instance.run_id);
     const expectedArtifacts = expectedArtifactsFromStep(activeStep);
@@ -1738,10 +1739,10 @@ export class AgentController {
         metadata: {
           flow_instance_id: snapshot.instance.flow_instance_id,
           step_instance_id: activeStep.step_instance_id,
-          flow_step_instance_id: activeStep.step_instance_id,
+          ...(harnessForBackend(backend) ? { flow_step_instance_id: activeStep.step_instance_id, ...(harnessForBackend(backend)?.portableResources && stepConfig.evidence_operations?.length ? { flow_evidence_operations: stepConfig.evidence_operations } : {}) } : {}),
           step_id: activeStep.step_id,
-          ...(stepConfig.sandbox || backend === "codex-cli" ? { sandbox: stepConfig.sandbox ?? "workspace" } : {}),
-          ...(stepConfig.sandbox !== "read_only" ? { flow_writable_root: runRuntimeDir(snapshot.instance.run_id) } : {}),
+          ...(stepConfig.sandbox || harnessForBackend(backend) ? { sandbox: stepConfig.sandbox ?? "workspace" } : {}),
+          ...(harnessForBackend(backend) && stepConfig.sandbox !== "read_only" ? { flow_writable_root: runRuntimeDir(snapshot.instance.run_id) } : {}),
           ...(roleConfig?.model_provider ? { model_provider: roleConfig.model_provider } : {}),
           ...(roleConfig?.reasoning_effort ? { reasoning_effort: roleConfig.reasoning_effort } : {})
         },
@@ -8715,7 +8716,7 @@ export class AgentController {
     );
     const instance = this.getFlowInstanceOrThrow(step.flow_instance_id);
     const config = this.getFlowOrThrow(instance.flow_record_id).config;
-    if (config.policy?.strict) sections.push(section("Report identity", "Report from this assigned Codex thread. Agent Control derives the worker identity from the local tool process. Never copy credentials into prompts, artifacts or reports. " + STRICT_FLOW_CAPABILITY_FAILURE));
+    if (config.policy?.strict) sections.push(section("Report identity", "Report from this assigned worker. Agent Control derives its identity from the authenticated local tool bridge. Never copy credentials into prompts, artifacts or reports. " + STRICT_FLOW_CAPABILITY_FAILURE));
     if (input.correction) sections.push(section("Transition cause", JSON.stringify(input.correction)));
     const state = this.flowRuntime.get(step.flow_instance_id);
     if (state?.recovery?.agent_id === step.agent_id && state.recovery.full_review_required) sections.push(section("Explicit owner recovery", "You are the new owner after a visible recovery. Perform a full review with a fresh checkpoint and no prior-owner source receipts. Do not inherit or carry earlier approval merely because the role name is unchanged."));

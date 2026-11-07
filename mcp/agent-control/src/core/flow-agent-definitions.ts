@@ -4,6 +4,7 @@ import { compileAgentConfiguration, loadAgentDefinitionInventory } from "./agent
 import { ControllerError } from "./errors.js";
 import { digest } from "./flow-runtime.js";
 import type { FlowConfig, FlowRoleConfig } from "./types.js";
+import { definitionHarness, getHarness, harnessForBackend } from "./harnesses.js";
 
 export interface FlowAgentCatalog {
   resolve(reference: string): { definition: AgentDefinition; revision: string };
@@ -28,11 +29,14 @@ export function resolveFlowAgentDefinitions(config: FlowConfig, catalog?: FlowAg
       selections.set(role.agent_ref, selected);
     }
     const sourceRole = structuredClone(role);
-    const definition = { ...structuredClone(selected.definition),
+    const selectedHarness = role.harness ?? (role.backend ? harnessForBackend(role.backend)?.id : undefined) ?? definitionHarness(selected.definition);
+    const definition = { ...structuredClone(selected.definition), harness: selectedHarness,
       model: role.model ?? selected.definition.model,
       model_provider: role.model_provider ?? selected.definition.model_provider,
       reasoning_effort: role.reasoning_effort ?? selected.definition.reasoning_effort };
-    role.backend = "codex-cli";
+    if (role.backend && role.backend !== getHarness(selectedHarness).backend) throw new ControllerError("The flow role backend conflicts with the saved-agent harness execution route.", "capability_unavailable", { role: roleId, harness: selectedHarness, backend: role.backend });
+    role.backend = getHarness(selectedHarness).backend;
+    role.harness = selectedHarness;
     role.model = definition.model;
     role.model_provider = definition.model_provider;
     role.reasoning_effort = definition.reasoning_effort;
@@ -54,7 +58,8 @@ export function flowSourceConfig(config: FlowConfig): FlowConfig {
 /** Compile only new workers. Callers must retain an existing worker's runtime snapshot. */
 export async function compileFlowAgent(role: FlowRoleConfig, repoDir: string) {
   const pinned = role.resolved_agent;
-  if (!pinned || role.backend !== "codex-cli" ||
+  const pinnedHarness = pinned?.definition.harness ?? (role.backend ? harnessForBackend(role.backend)?.id : undefined) ?? "codex";
+  if (!pinned || role.backend !== getHarness(pinnedHarness).backend ||
       pinned.digest !== digest({ definition: pinned.definition, catalog_revision: pinned.catalog_revision }) ||
       role.model !== pinned.definition.model || role.model_provider !== pinned.definition.model_provider ||
       role.reasoning_effort !== pinned.definition.reasoning_effort) {
@@ -62,5 +67,5 @@ export async function compileFlowAgent(role: FlowRoleConfig, repoDir: string) {
   }
   const repo = realpathSync(repoDir);
   const inventory = await loadAgentDefinitionInventory(repo, true);
-  return compileAgentConfiguration(pinned.definition, pinned.catalog_revision, inventory, repo);
+  return compileAgentConfiguration({ ...pinned.definition, harness: pinnedHarness }, pinned.catalog_revision, inventory, repo);
 }

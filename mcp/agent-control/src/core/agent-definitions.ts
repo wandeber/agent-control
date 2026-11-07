@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { ControllerError } from "./errors.js";
 import { agentDefinitionCatalogPath } from "./paths.js";
+import { DEFAULT_HARNESS } from "./harnesses.js";
 
 export const REQUIRED_AGENT_CONTROL_PLUGIN = "agent-control@agent-control";
 export const REQUIRED_AGENT_CONTROL_MCP = "agent_control";
@@ -36,6 +37,7 @@ export const agentDefinitionSchema = z.object({
   name: z.string().min(1),
   description: z.string(),
   instructions: z.string(),
+  harness: z.string().min(1).optional(),
   model: z.string().min(1),
   model_provider: z.string().min(1),
   reasoning_effort: z.string().min(1),
@@ -103,6 +105,7 @@ const bundledCatalogSchema = z.object({
     definition_id: z.string().uuid(),
     name: z.string().min(1),
     description: z.string(),
+    harness: z.string().min(1).optional(),
     model: z.string().min(1),
     model_provider: z.string().min(1),
     reasoning_effort: z.string().min(1),
@@ -153,7 +156,7 @@ export class AgentDefinitionCatalog {
     const agents = [...bundled.map(definition => {
       const override = document.bundled_overrides?.[definition.definition_id];
       return { ...(override ? normalizeDefinition({ ...applyPatch(definition, override.patch), updated_at: override.updated_at }) : definition), customized: Boolean(override) };
-    }), ...document.agents];
+    }), ...document.agents.map(normalizeDefinition)];
     validateCatalogSemantics(agents, false);
     return { schema_version: 1, agents, revision: bundled.length ? digest(Buffer.concat([bytes, Buffer.from(JSON.stringify(bundled))])) : digest(bytes) };
   }
@@ -393,6 +396,7 @@ function bundledDifference(base: AgentDefinition, customized: AgentDefinition): 
 function normalizeDefinition(definition: AgentDefinition): AgentDefinition {
   return parseOrValidation(agentDefinitionSchema, {
     ...definition,
+    harness: definition.harness ?? DEFAULT_HARNESS,
     name: definition.name.normalize("NFKC").trim().replace(/\s+/gu, " "),
     plugins: ensureRequired(definition.plugins.map(plugin => ({ ...plugin,
       ...(plugin.skills ? { skills: uniqueSelections(plugin.skills, "path") } : {}),

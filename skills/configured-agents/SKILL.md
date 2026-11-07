@@ -6,11 +6,13 @@ description: Discover, configure, or invoke reusable Agent Control agents by nam
 # Configured Agents
 
 Resolve saved agent identities through Agent Control. A saved definition contains
-instructions, a Codex model/provider/reasoning selection, and ordered capability
+instructions, an independent execution harness, model/provider/reasoning selection, and ordered capability
 settings. An execution is a separate worker created from that definition.
 The catalog combines agents bundled with Agent Control and personal agents;
 never assume a fresh installation has an empty catalog. Bundled development
 agents are available without copying flow prompts or changing HDT.
+
+Pi compatibility is explicit in the inventory. Preserve unsupported model/effort/resource selections and explain the returned reason; never launch a reduced agent or substitute a provider. Historical execution snapshots keep their original harness. Pi supports portable instructions/skills and selected authenticated MCP/apps through a scoped tool host; desktop/UI interactions, interactive approvals, host evidence execution and package workers can require an explicit compatible harness.
 
 ## Resolve The Requested Operation
 
@@ -108,7 +110,7 @@ the original conversational requester, subscribes it to run events, and starts
 the worker. It performs fresh inventory checks; do not manually preflight,
 register, log in, subscribe again, or reconstruct a saved agent as a role prompt.
 
-The definition selects the managed Codex CLI route. Do not override it with a
+The definition selects its execution harness (Pi by default; Codex when explicit). Do not override it with a
 native default model/profile or another backend. Missing selected installed
 content, administrative restrictions, unsupported runtime, required Agent
 Control infrastructure, or isolation failures remain launch blockers. Preserve

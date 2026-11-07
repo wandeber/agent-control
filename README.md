@@ -8,11 +8,14 @@ The UI shows reported tokens and estimated USD costs per agent and per model,
 with a run total in Run Info. Prices are bundled for offline use and can be
 overridden globally or per project. See [token costs and pricing configuration](docs/pricing.md).
 
-Standalone workers default to Codex with `gpt-6-luna` and `max` reasoning.
-The bundled development agents use managed Codex CLI with public OpenAI models
-selected by role, and inherit the user's general capabilities. The development
-flow references these agents while keeping its analyst inline. OpenCode remains
-an optional backend with an explicit backend and provider/model choice.
+New standalone workers and saved definitions default to Pi. A saved agent's
+`harness` selects its executor independently of its model/provider. Explicit
+Codex selections and existing execution snapshots retain their original route;
+historical snapshots without a harness remain Codex. Models, providers, effort
+and resource selections are never changed to make a launch succeed. The editor
+shows runtime/model/capability compatibility for the selected harness.
+The development flow references shared agents and keeps its analyst inline.
+OpenCode remains an optional explicitly selected backend.
 
 Standalone workers do not require a flow or a predefined flow agent. Use
 `worker_launch` with `backend: "codex-cli"` and an explicit model, or a configured
@@ -132,13 +135,13 @@ Use `$configured-agents` for requests such as "which agents are available?",
 this task". The skill resolves actual catalog entries and invokes their saved
 configuration without substituting a default role or model.
 
-Each execution gets an immutable private configuration snapshot and uses the
-same qualified Codex executable for inventory, launch, and continuation. Startup
-checks the actual model, instructions, and enabled capabilities before sending a
-model turn. Unsupported runtime behavior or a missing selected capability blocks
-with a concrete error. The observed PATH Codex 0.146.0 does not support the
-required plugin isolation; bundled Codex 0.153.4 does. An explicitly selected
-executable is never replaced silently.
+Each execution gets an immutable private configuration snapshot and pins its
+selected harness executable for launch and continuation. Pi's Codex tool-only
+host is qualified and pinned separately. Startup checks the actual model,
+instructions, and enabled capabilities before sending a model turn. Unsupported
+runtime behavior, missing isolation support or an unavailable selected capability
+blocks with a concrete error. An explicitly selected executable is never replaced
+silently.
 
 Launch reuses normal worker supervision and requester event subscriptions.
 Follow-ups continue the returned execution `agent_id`, not the saved
@@ -951,6 +954,90 @@ Codex rejects the compression extension during the handshake.
 
 ## Standalone Workers
 
+### Pi RPC workers
+
+`pi-rpc` runs an installed Pi coding agent as a detached managed worker. Install
+Pi separately (tested with 1.5.0) and expose `pi` on the service's `PATH`, or select an
+executable with `AGENT_CONTROL_PI_BIN`. This backend supports macOS standalone
+workers, saved agents and compatible declarative flow phases. Attachments,
+Codex profiles and interactive process-permission policies are not portable.
+
+Configure the provider in Pi's `models.json` with an exact model ID. Managed Pi
+currently reads strict JSON configuration. A command-backed `apiKey`, such as
+`"!/absolute/path/to/existing-token-helper"`, reuses a credential helper without
+putting its output in a prompt, process argument or controller record. The
+worker snapshots only the selected provider/model and selected stored auth
+entry in a private directory; later source configuration edits do not silently
+change that worker's provider. Providers requiring writes to their credential
+file for OAuth refresh are not supported by this initial read-only snapshot.
+
+```json
+{"backend":"pi-rpc","model":"softec-ai-lab/yoda","sandbox":"read_only","title":"Review with Yoda","prompt":"Review the current source without editing files.","repo_dir":"/path/to/repo"}
+```
+
+The equivalent CLI launch uses `agentctl worker launch --backend pi-rpc
+--model softec-ai-lab/yoda --sandbox read_only --title "Review with Yoda"
+--phase analysis --repo /path/to/repo --prompt "Review the current source."`.
+An explicit Pi model must be an exact `provider/model`; no fuzzy model choice
+or provider fallback is accepted. With no model, a valid configured Pi default
+or the sole available model is used; ambiguous/missing defaults fail clearly. `reasoning_effort` selects a Pi thinking level, and the
+worker rejects a level Pi cannot retain instead of silently clamping it.
+
+Pi does not supply a native sandbox. Agent Control wraps the whole Pi process
+and its descendants in the macOS process sandbox. `read_only` allows writes only
+to that worker's Pi sessions, temporary files and credential/settings read locks;
+`workspace` additionally permits writes inside the canonical repository folder.
+The supervisor's queue, state, credentials and provider snapshot remain outside
+those writable paths. The process cannot read operator Agent Control credentials
+or other executions. Only its own Pi resources and exact assigned flow artifacts
+are readable exceptions. Unsupported platforms fail before prompt dispatch.
+The child receives OS runtime variables and only the selected provider's explicit
+credential environment bindings. Desktop conversation IDs and unrelated API keys
+are not inherited. Executable project resources remain disabled.
+
+Saved agents compile inherited developer instructions, user/project AGENTS files
+and definition instructions into an immutable prompt. Explicit selected SKILL.md
+paths retain their relative references; the complete skill trees are fingerprinted
+and checked on continuation. Plugin selections decompose into their selected
+skills, MCP servers and apps, including disabled children and original order.
+Pi's effective instructions, skills and tool catalog are checked through a
+controlled extension before any model prompt; flags alone do not prove loading.
+
+A dedicated Codex tool-only host supplies authenticated selected MCP/app tools
+without a Codex inference turn. A localhost MCP broker gives Pi only a random
+worker-scoped credential, never the global service bearer or app tokens. Agent
+Control calls are restricted to the worker's own questions and assigned flow.
+The broker checks effective tool/account approval policy before raw forwarding;
+`prompt`, unknown policy, unsupported UI/desktop interactions and unavailable
+selected resources return explicit errors. Larger catalogs use deferred tool
+search while retaining every selected tool. Continuations restore the current
+branch's recorded deferred activations within the same frozen selection;
+historical removals remain effective. Standard MCP resources/templates and
+resource links are attributed to their selected server. App data resources and
+links require connector, account and originating-call attribution that this
+bridge cannot yet preserve, so they return an explicit incompatibility error;
+MCP App UI resources are also unsupported. Codex's global plugin/skill discovery
+resources stay private to the host; selected skills use the pinned local files.
+
+Codex's skill-catalog token budget and mutable OAuth credential refresh are not
+implemented by this Pi route. Pi flow phases can report from their assigned
+worker; evidence operations other than `read_receipt` and work-package workers
+require a compatible execution harness because their host executors do not yet
+inherit Pi's process sandbox. A phase declaring those operations fails before
+its prompt. Explicit Codex roles retain the existing evidence/package workflows.
+
+Each turn confirms the effective provider, model, API, endpoint and persistent
+session identity before sending its prompt. The supervisor waits for Pi's
+`agent_settled` event and verifies process exit before publishing completion.
+Busy follow-ups use a durable FIFO queue. `agent_stop` with `interrupt` aborts
+only the current turn, retaining the exact session and queued work; `graceful`
+or `kill` durably cancels the worker and prevents subsequent delivery. A stale
+or abandoned writer is blocked instead of replayed. Existing `run_wait`, ACK,
+detached watcher and console observation work unchanged. Public chat and tool
+activity omit Pi's private thinking blocks.
+
+### Launch and observe
+
 Use the MCP `worker_launch` tool for a worker outside a declared flow:
 
 ```json
@@ -958,7 +1045,7 @@ Use the MCP `worker_launch` tool for a worker outside a declared flow:
 ```
 
 One call registers the coordinator and initiating conversation, subscribes it
-to all run events before dispatch, starts a Codex Luna Max worker, and arms
+to all run events before dispatch, starts the selected/default Pi worker, and arms
 detached supervision. Keep the returned `observer` and use `run_wait` with its
 cursor. A report file is optional for ad hoc work. Declared flows have the
 corresponding `flow_launch` tool, accepting `title`, `repo_dir`, and either
@@ -1036,8 +1123,8 @@ agentctl worker launch \
   --watch
 ```
 
-`worker launch` defaults to `codex-thread`. New Codex workers without a model
-selection use Luna Max; `--model` and `--reasoning-effort` can override those
+`worker launch` defaults to `pi-rpc`. An explicit Codex backend without a model
+selection retains its Codex Luna Max default; `--model` and `--reasoning-effort` can override those
 settings. Flow roles declare `reasoning_effort`, and direct agent starts can pass
 `metadata.reasoning_effort`. The Codex adapter sends it as `turn/start.effort`
 and retains it for subsequent turns. Omitting the effort for other explicit
