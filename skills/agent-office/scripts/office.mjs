@@ -328,6 +328,15 @@ async function mcpCommand(name, args) {
   const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => key.startsWith("AGENT_CONTROL_") || ["CODEX_HOME", "PI_CODING_AGENT_DIR"].includes(key)));
+  // The SDK omits part of the Windows environment used by PowerShell for
+  // per-user DPAPI. Keep the system paths without forwarding the host's secrets.
+  if (process.platform === "win32") {
+    for (const key of ["windir", "ComSpec", "PATHEXT", "PSModulePath", "ProgramData", "ProgramW6432",
+      "ProgramFiles(x86)", "CommonProgramFiles", "CommonProgramFiles(x86)", "ALLUSERSPROFILE", "PUBLIC",
+      "COMPUTERNAME", "USERDOMAIN", "NUMBER_OF_PROCESSORS", "OS", "TMP"]) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+  }
   const client = new Client({ name: "agent-office-helper", version: "1.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath, args: [fileURLToPath(new URL("dist/index.js", runtime))], env, stderr: "ignore"

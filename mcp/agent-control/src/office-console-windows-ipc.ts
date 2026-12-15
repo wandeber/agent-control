@@ -41,7 +41,8 @@ function pipePath(name: string, key: Buffer) {
 async function protectKeys(operation: "Protect" | "Unprotect", entries: Record<string, string>, signal?: AbortSignal) {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows DPAPI is unavailable.");
-  const executable = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const shell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0");
+  const executable = join(shell, "powershell.exe");
   // A keyed object gives PowerShell 5.1 the same input shape for one or many registrations.
   const script = `
 $ErrorActionPreference = 'Stop'
@@ -64,6 +65,9 @@ foreach ($entry in $entries.PSObject.Properties) {
   const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded];
   return new Promise<Record<string, string>>((resolve, reject) => {
     const child = execFile(executable, args, {
+      // Some MCP hosts launch with only SYSTEMROOT and the profile paths.
+      // The inbox modules are sufficient for this non-interactive command.
+      env: { ...process.env, windir: systemRoot, PSModulePath: join(shell, "Modules") },
       cwd: systemRoot, windowsHide: true, signal, timeout: 7_500, maxBuffer: 128 * 1024,
     }, (error, stdout) => {
       if (error) { reject(new Error("Windows DPAPI is unavailable.")); return; }
