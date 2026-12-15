@@ -1,0 +1,202 @@
+import { defaultAgentName } from "../agent-names.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { isPublic, jsonRecord, label, localDb, orderedMessages, publicMessage, recentSignal, record } from "./local.js";
+import { activityTool, mergeActivityTools } from "./tool-messages.js";
+import { DELIVERY_WINDOW_MS } from "./types.js";
+async function liveSessions() {
+    const port = Number(process.env.AGENT_CONTROL_OPENCHAMBER_PORT ?? 57123);
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+        throw new Error("OpenChamber API disabled.");
+    const signal = AbortSignal.timeout(1200);
+    const read = async (path) => {
+        const response = await fetch(`http://localhost:${port}/api/session/${path}`, { signal, redirect: "error" });
+        if (!response.ok)
+            throw new Error("OpenChamber unavailable.");
+        return (await response.json()).data;
+    };
+    const data = await read("active");
+    if (!data || typeof data !== "object" || Array.isArray(data))
+        throw new Error("No session activity map.");
+    const active = new Map();
+    await Promise.all(Object.entries(data).map(async ([id, status]) => {
+        if (!/^ses[a-zA-Z0-9_-]+$/.test(id) || status?.type !== "running")
+            return;
+        const pending = await Promise.all(["form", "permission"].map(kind => read(`${id}/${kind}`).catch(() => null)));
+        active.set(id, pending.some(value => Array.isArray(value) && value.length) ? "waiting" : "working");
+    }));
+    return active;
+}
+function openCodeTool(part, id) {
+    const state = record(part.state);
+    if (part.type !== "tool" || !state || !isPublic(state))
+        return [];
+    const callId = part.callID ?? part.callId ?? part.id;
+    const input = state.input;
+    return [activityTool({ name: part.tool ?? part.name, type: "Tool", status: state.status,
+            command: record(input)?.command, input, output: state.output ?? state.content, error: state.error }, typeof callId === "string" && callId ? callId : id)];
+}
+function messages(path, id, v2, before, includeTools = false) {
+    const db = localDb(path);
+    try {
+        const rows = db.prepare(v2
+            ? `select id, seq as cursor, type as role, data from session_message
+          where session_id=? and seq < ? and type in ('assistant','user') order by seq desc limit 81`
+            : `select id, rowid as cursor, json_extract(data,'$.role') as role, data from message
+          where session_id=? and rowid < ? and json_extract(data,'$.role') in ('assistant','user') order by rowid desc limit 81`).all(id, before ?? Number.MAX_SAFE_INTEGER);
+        const types = includeTools ? "'text','tool'" : "'text'";
+        const hasParts = !v2 || !!db.prepare("select 1 from sqlite_master where type='table' and name='session_part'").get();
+        const parts = hasParts ? db.prepare(v2
+            ? `select type, data from session_part where message_id=? and type in (${types}) order by ordinal`
+            : `select json_extract(data,'$.type') as type, data from part
+          where message_id=? and json_extract(data,'$.type') in (${types}) order by id`) : undefined;
+        const messages = rows.slice(0, 80).reverse().flatMap(row => {
+            const message = jsonRecord(row.data);
+            if (!message || !isPublic(message))
+                return [];
+            if (v2 && row.role === "user" && typeof message.text === "string")
+                return publicMessage(row.role, message.text);
+            const stored = (parts?.all(row.id) ?? []).flatMap(part => {
+                const value = jsonRecord(part.data);
+                return value ? [{ ...value, type: part.type }] : [];
+            });
+            // Migrated messages store their parts inline. New messages store them in ordinal order.
+            const content = stored.length ? stored : Array.isArray(message.content) ? message.content : [];
+            return includeTools && row.role === "assistant"
+                ? orderedMessages(row.role, content, (part, position) => openCodeTool(part, `${row.id}:${position}`))
+                : publicMessage(row.role, content);
+        });
+        return { messages: includeTools ? mergeActivityTools(messages) : messages,
+            before: rows.length > 80 ? rows[79].cursor : undefined };
+    }
+    finally {
+        db.close();
+    }
+}
+function persistedState(row, latest, now) {
+    if (row.time_suspended && row.time_suspended > (row.time_idle ?? 0))
+        return "waiting";
+    if (row.time_busy && row.time_busy > (row.time_idle ?? 0)) {
+        return recentSignal(Math.max(row.time_busy, latest?.updated ?? 0), now);
+    }
+    const outcome = row.idle_outcome ?? latest?.outcome;
+    if (outcome === "interrupted" || latest?.error === "aborted" || latest?.error === "MessageAbortedError")
+        return "stopped";
+    if (outcome === "failed" || latest?.error)
+        return "failed";
+    if (outcome === "succeeded" || latest?.finish === "stop")
+        return "completed";
+    return latest ? recentSignal(latest.updated, now) : "unknown";
+}
+export async function openChamberActivity(now, since) {
+    const path = process.env.AGENT_CONTROL_OPENCODE_DB ??
+        join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "opencode.db");
+    const live = await liveSessions().catch(() => null);
+    const items = new Map();
+    // The API can announce a new session before OpenCode commits its first row.
+    for (const [id, state] of live ?? []) {
+        items.set(id, { id: `openchamber:${id}`, source: "openchamber", state, updatedAt: now,
+            name: defaultAgentName(id) });
+    }
+    let deliveries = [];
+    try {
+        const indexed = indexedSessions(path, live, now, since);
+        for (const [id, item] of indexed.items)
+            items.set(id, item);
+        deliveries = indexed.deliveries;
+    }
+    catch (error) {
+        if (!live)
+            throw error;
+    }
+    return { items: [...items.values()], deliveries, signal: live ? "connected" : "local" };
+}
+// OpenCode 2 stores native Goal state separately from OpenChamber's session
+// metadata. Its KV plugin namespace uses four hex digits per code unit.
+const opencodeGoalPrefix = "plugin:" +
+    Array.from("opencode.goal", char => char.charCodeAt(0).toString(16).padStart(4, "0")).join("") + ":session:";
+function indexedSessions(path, live, now, since) {
+    const db = localDb(path);
+    try {
+        const v2 = !!db.prepare("select 1 from sqlite_master where type='table' and name='session_v2'").get();
+        const table = v2 ? "session_v2" : "session";
+        const hasMetadata = db.pragma(`table_info(${table})`).some(column => column.name === "metadata");
+        const hasPluginStorage = v2 && !!db.prepare("select 1 from sqlite_master where type='table' and name='kv'").get();
+        const rows = db.prepare(`select id, parent_id, title, directory, time_updated,
+      case when json_valid(model) then json_extract(model,'$.id') end as model,
+      ${hasMetadata ? "case when json_valid(metadata) then json_extract(metadata,'$.openchamber.goal.status')='active' end" : "null"} as chamber_goal_active,
+      ${hasPluginStorage ? `(select case when json_valid(value) then json_extract(value,'$.status')='active' end
+        from kv where key=? || s.id)` : "null"} as opencode_goal_active,
+      ${v2 ? `time_idle, time_busy, time_suspended, idle_outcome,
+        case when json_valid(metadata) then json_extract(metadata,'$.agentControlAgentId') end as agentId,
+        case when json_valid(metadata) then json_extract(metadata,'$.agentControlRunId') end as runId` : "null as time_busy"}
+      from ${table} s where time_archived is null`).all(...(hasPluginStorage ? [opencodeGoalPrefix] : []));
+        const last = db.prepare(v2
+            ? `select json_extract(data,'$.outcome') as outcome, json_extract(data,'$.finish') as finish, json_extract(data,'$.error.type') as error,
+          time_updated as updated from session_message where session_id=? and type in ('assistant','user','idle') order by seq desc limit 1`
+            : `select json_extract(data,'$.finish') as finish, json_extract(data,'$.error.name') as error,
+          time_updated as updated from message where session_id=? order by time_created desc, id desc limit 1`);
+        const sessions = new Map(rows.map(row => [row.id, row]));
+        const items = new Map();
+        function visit(row) {
+            if (items.has(row.id))
+                return;
+            const latest = last.get(row.id);
+            items.set(row.id, {
+                id: `openchamber:${row.id}`, source: "openchamber",
+                parentId: row.parent_id ? `openchamber:${row.parent_id}` : undefined,
+                name: label(row.title) || defaultAgentName(row.id), model: label(row.model) || undefined,
+                directory: row.directory, updatedAt: Math.max(row.time_updated, latest?.updated ?? 0, row.time_busy ?? 0, row.time_idle ?? 0),
+                state: live?.get(row.id) ?? persistedState(row, latest, now),
+                goalActive: (row.chamber_goal_active === 1 || row.opencode_goal_active === 1) || undefined,
+                agentId: row.agentId ?? undefined, runId: row.runId ?? undefined,
+                messages: (before, includeTools) => messages(path, row.id, v2, before, includeTools)
+            });
+            const parent = row.parent_id && sessions.get(row.parent_id);
+            if (parent)
+                visit(parent);
+        }
+        for (const row of rows)
+            if (row.time_updated >= since || live?.has(row.id))
+                visit(row);
+        const deliveries = v2 ? openChamberDeliveries(db, now) : legacyOpenCodeInputs(db, now, items.values());
+        return { items, deliveries };
+    }
+    finally {
+        db.close();
+    }
+}
+export function openChamberDeliveries(db, now) {
+    // Match OpenCode’s persisted child result against its parent session. User
+    // text and an item that remains in session_inbox cannot confirm delivery.
+    try {
+        const rows = db.prepare(`select m.id, m.session_id, m.time_created, child.id as child_id
+      from session_message m join session_v2 child
+        on child.id=json_extract(m.data, '$.metadata.childID') and child.parent_id=m.session_id
+      where m.type='synthetic' and m.time_created between ? and ?
+        and json_extract(m.data, '$.metadata.source')='subagent'
+        and json_extract(m.data, '$.metadata.state')='completed'`).all(now - DELIVERY_WINDOW_MS, now);
+        const direct = db.prepare(`select id, session_id, time_created from session_message
+      where type='user' and time_created between ? and ?`).all(now - DELIVERY_WINDOW_MS, now);
+        return [...direct.map(openCodeInput), ...rows.map(row => ({ id: `openchamber-delivery:${row.session_id}:${row.id}`,
+                from: `openchamber:${row.child_id}`, to: `openchamber:${row.session_id}`, observedAt: row.time_created }))];
+    }
+    catch {
+        return []; // The legacy message projection has no compatible delivery metadata.
+    }
+}
+function openCodeInput(row) {
+    return { id: `openchamber-input:${row.session_id}:${row.id}`, to: `openchamber:${row.session_id}`, observedAt: row.time_created };
+}
+function legacyOpenCodeInputs(db, now, sessions) {
+    try {
+        const inputs = db.prepare(`select id, session_id, time_created from message
+      where session_id=? and time_created between ? and ? and json_extract(data, '$.role')='user'`);
+        const recent = [...sessions].filter(item => item.updatedAt >= now - DELIVERY_WINDOW_MS || item.state === "working");
+        return recent.flatMap(session => inputs.all(session.id.slice("openchamber:".length), now - DELIVERY_WINDOW_MS, now)
+            .map(openCodeInput));
+    }
+    catch {
+        return [];
+    }
+}

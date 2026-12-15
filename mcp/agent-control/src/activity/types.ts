@@ -1,0 +1,51 @@
+export type ActivitySource = "codex" | "codex-cli" | "pi" | "openchamber" | "control";
+export type ActivityState = "working" | "waiting" | "queued" | "completed" | "stopped" | "failed" | "unknown";
+export type SourceSignal = "connected" | "local" | "unavailable";
+
+export interface ActivityItem {
+  id: string;
+  parentId?: string;
+  source: ActivitySource;
+  name: string;
+  project: string;
+  projectId?: string;
+  model?: string;
+  state: ActivityState;
+  goalActive?: boolean;
+  voiceActive?: boolean;
+  updatedAt: number;
+  runId?: string;
+  agentId?: string;
+  definitionId?: string;
+  inOffice?: true;
+  location?: import("./chat-types.js").ChatLocation;
+  hasTranscript?: boolean;
+}
+
+export const DELIVERY_WINDOW_MS = 2 * 60_000;
+
+export interface ActivityDelivery {
+  id: string;
+  from?: string;
+  to: string;
+  observedAt: number;
+}
+
+export interface ActivitySnapshot {
+  items: ActivityItem[];
+  deliveries?: ActivityDelivery[];
+  sources: Record<ActivitySource, SourceSignal>;
+  observedAt: number;
+}
+
+export interface ActivityMessage {
+  role: "user" | "assistant" | "tool";
+  text: string;
+  phase?: "commentary" | "final";
+  metadata?: Record<string, unknown>;
+}
+
+export interface ActivityPage {
+  messages: ActivityMessage[];
+  before?: number;
+}

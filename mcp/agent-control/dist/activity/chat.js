@@ -1,0 +1,276 @@
+import { realpathSync, statSync } from "node:fs";
+import { basename, isAbsolute, resolve } from "node:path";
+import { z } from "zod";
+import { readCodexChatCatalog } from "../core/agent-definition-inventory.js";
+import { supervisorState } from "../core/agent-conversation-identity.js";
+import { ControllerError } from "../core/errors.js";
+import { discoverHarnessRuntime } from "../core/harnesses.js";
+import { readPiModels } from "../core/pi-inventory.js";
+import { chamberModels, chamberSession, sendChamberChat } from "./chamber-chat.js";
+import { codexChatOptions, sendCodexChat } from "./codex-chat.js";
+import { PiChat } from "./pi-chat.js";
+import { defaultAgentName } from "../agent-names.js";
+import { managed, projectKey } from "./monitor.js";
+const key = z.string().min(1).max(512);
+const targetSchema = z.union([
+    z.object({ id: key }).strict(),
+    z.object({ agentId: key }).strict(),
+    z.object({
+        harness: z.enum(["pi", "codex-cli", "openchamber"]), directory: z.string().min(1).max(4096),
+        title: z.string().trim().max(100).optional(), sandbox: z.enum(["read_only", "workspace"]).optional(),
+        location: z.object({ companyId: z.string().uuid(), departmentId: z.string().uuid() }).strict().optional()
+    }).strict()
+]);
+const messageSchema = z.object({
+    target: targetSchema, text: z.string().trim().min(1).max(64_000),
+    model: key.optional(), effort: key.optional()
+}).strict();
+const unavailable = (reason) => ({ options: { models: [], reason } });
+const invalid = (message) => new ControllerError(message, "validation");
+function projectDir(value) {
+    if (!value || !isAbsolute(value) || value.includes("\0") || !statSync(value, { throwIfNoEntry: false })?.isDirectory()) {
+        throw invalid("Choose an existing project folder using its full path.");
+    }
+    return resolve(value);
+}
+function choices(models) {
+    return models.filter(m => m.available).map(m => ({
+        id: m.model_provider + "/" + m.id, label: m.display_name || m.id, provider: m.model_provider,
+        efforts: m.supported_reasoning_efforts
+    }));
+}
+function catalog(models, model, effort) {
+    const match = models.find(m => m.id === model);
+    return { models, model: match?.id ?? (models.length === 1 ? models[0].id : undefined),
+        effort: effort && match?.efforts?.includes(effort) ? effort : undefined,
+        reason: models.length ? undefined : "No available models. Check this harness and its provider sign-in." };
+}
+function selected(models, input) {
+    const choice = models.find(m => m.id === input.model);
+    if (!choice)
+        throw invalid("Choose a model available for this conversation.");
+    return { provider: choice.provider, model: choice.id.slice(choice.provider.length + 1), effort: input.effort };
+}
+async function piModels(directory) {
+    return choices(await readPiModels(discoverHarnessRuntime("pi"), directory));
+}
+function nativeId(item) {
+    return item.id.slice(item.id.indexOf(":") + 1);
+}
+export class ChatService {
+    store;
+    controller;
+    activity;
+    offices;
+    pi = new PiChat();
+    sending = new Set();
+    constructor(store, controller, activity, offices) {
+        this.store = store;
+        this.controller = controller;
+        this.activity = activity;
+        this.offices = offices;
+        // A one-off guest belongs in the room where it was started, without
+        // modifying the reusable team, its assignments or its context policy.
+        store.db.exec(`create table if not exists chat_locations(
+      identity text primary key, company_id text not null, department_id text not null)`);
+    }
+    close() { this.pi.close(); }
+    locate(snapshot) {
+        const rows = this.store.db.prepare("select identity, company_id, department_id from chat_locations").all();
+        if (!rows.length)
+            return snapshot;
+        const rooms = new Set(this.offices.list().companies.flatMap(c => c.departments.map(d => c.id + "/" + d.id)));
+        const locations = new Map(rows.filter(r => rooms.has(r.company_id + "/" + r.department_id))
+            .map(row => [row.identity, { companyId: row.company_id, departmentId: row.department_id }]));
+        for (const item of snapshot.items) {
+            const room = locations.get(item.id) ?? locations.get("control:" + item.agentId);
+            if (room) {
+                item.location = room;
+                item.inOffice = true;
+            }
+        }
+        return snapshot;
+    }
+    async projects() {
+        const { companies, directory } = this.offices.list();
+        if (!this.activity.directories().length)
+            await this.activity.snapshot();
+        const paths = new Set([directory, ...companies.map(c => c.repo), ...this.activity.directories()]);
+        return [...paths].flatMap(path => {
+            try {
+                const directory = projectDir(path);
+                return [{ directory, name: basename(directory) || directory, id: projectKey(directory) }];
+            }
+            catch {
+                return [];
+            }
+        });
+    }
+    async options(params) {
+        const parsed = targetSchema.safeParse(Object.fromEntries(params));
+        if (!parsed.success)
+            throw invalid("Invalid conversation target.");
+        return (await this.route(parsed.data)).options;
+    }
+    async send(body) {
+        const parsed = messageSchema.safeParse(body);
+        if (!parsed.success)
+            throw invalid("Choose a conversation and enter a message of up to 64,000 characters.");
+        const { target, ...input } = parsed.data;
+        const identity = "agentId" in target ? "control:" + target.agentId : "id" in target
+            ? (this.activity.find(target.id)?.agentId ? "control:" + this.activity.find(target.id)?.agentId : target.id) : undefined;
+        if (identity && this.sending.has(identity))
+            throw invalid("A message is already being sent.");
+        if (identity)
+            this.sending.add(identity);
+        try {
+            // Resolve again at dispatch. Never trust a browser-supplied executable,
+            // credential, session path, permission policy or stale model list.
+            const { options, deliver } = await this.route(target, true);
+            if (options.reason || !deliver)
+                throw invalid(options.reason || "This conversation is read-only.");
+            const model = options.models.find(m => m.id === input.model);
+            if (input.model && !model)
+                throw invalid("The selected model is no longer available.");
+            if (input.effort && !model?.efforts?.includes(input.effort))
+                throw invalid("Invalid effort for this model.");
+            return await deliver(input);
+        }
+        finally {
+            if (identity)
+                this.sending.delete(identity);
+        }
+    }
+    async route(target, fresh = false) {
+        if ("harness" in target)
+            return this.create(target);
+        let agent;
+        let item;
+        if ("agentId" in target) {
+            agent = this.controller.getAgent(target.agentId);
+            item = managed(agent, Date.now());
+            if (item.id.startsWith("codex:"))
+                item = this.activity.find(item.id) ?? item;
+        }
+        else {
+            if (fresh || !this.activity.find(target.id))
+                await this.activity.snapshot();
+            item = this.activity.find(target.id);
+            if (item?.agentId)
+                agent = this.controller.getAgent(item.agentId);
+        }
+        if (!item || agent?.unregistered_at)
+            return unavailable("This conversation is no longer available.");
+        if (agent && agent.role !== "observer" && agent.role !== "orchestrator" && agent.backend !== "codex-session") {
+            return this.worker(agent, item);
+        }
+        if (item.id.startsWith("codex:")) {
+            return { options: await codexChatOptions(item), deliver: async (input) => {
+                    await sendCodexChat(item, input);
+                    return { id: item.id };
+                } };
+        }
+        if (item.id.startsWith("openchamber:")) {
+            const sessionId = nativeId(item);
+            const session = await chamberSession(sessionId);
+            if (session.busy)
+                return unavailable("OpenChamber is working. Reply when this turn finishes.");
+            const directory = projectDir(session.directory);
+            if (item.directory && directory !== resolve(item.directory))
+                return unavailable("The session project has changed.");
+            const models = await chamberModels(directory);
+            return { options: catalog(models, session.model, session.effort), deliver: async (input) => {
+                    if (!input.model)
+                        throw invalid("Choose an OpenChamber model.");
+                    await sendChamberChat({ ...input, sessionId, directory, model: input.model });
+                    return { id: item.id, queued: true };
+                } };
+        }
+        if (item.id.startsWith("pi:")) {
+            const state = await this.pi.inspect(item);
+            if (state.reason)
+                return unavailable(state.reason);
+            const models = await piModels(projectDir(item.directory));
+            const options = catalog(models, state.provider + "/" + state.model, state.effort);
+            return { options: { ...options, note: "Resumes this Pi session in text-only mode." }, deliver: async (input) => {
+                    await this.pi.send(item, { text: input.text, ...selected(models, input) });
+                    return { id: item.id };
+                } };
+        }
+        return unavailable("Continue in the original application.");
+    }
+    async worker(agent, item) {
+        const data = agent.backend_handle;
+        const supervised = agent.backend === "pi-rpc" || agent.backend === "codex-cli";
+        if (!data || (!supervised && !["opencode-server", "codex-thread"].includes(agent.backend)) ||
+            data.agent_control_role === "orchestrator" || data.agent_control_role === "observer") {
+            return unavailable("This conversation is controlled by its parent.");
+        }
+        if (agent.status === "stopping" || agent.status === "stopped" || data.flow_instance_id || data.bridge_grant_id) {
+            return unavailable("This agent cannot receive a direct message.");
+        }
+        if (supervised) {
+            const state = supervisorState(agent);
+            if (!state || (!state.thread_id && !state.session_id && !["queued", "running"].includes(String(state.status)))) {
+                return unavailable("This worker has no session to resume.");
+            }
+        }
+        let options = { models: [], note: "Uses the agent’s saved configuration." };
+        if (agent.backend === "codex-cli" && agent.role === "chat" && !data.snapshot_hash && !data.profile) {
+            const available = await readCodexChatCatalog(projectDir(agent.repo_dir));
+            const models = choices(available.models).filter(m => m.provider === data.model_provider);
+            const current = data.model_provider + "/" + agent.model;
+            if (models.some(m => m.id === current)) {
+                options = catalog(models, current, typeof data.reasoning_effort === "string" ? data.reasoning_effort : undefined);
+            }
+        }
+        return { options, deliver: async (input) => {
+                const selection = input.model ? selected(options.models, input) : undefined;
+                const result = await this.controller.sendMessage(agent.agent_id, input.text, selection);
+                return { id: item.id, agentId: agent.agent_id, queued: !result.delivered };
+            } };
+    }
+    checkRoom(directory, location) {
+        const company = this.offices.list().companies.find(c => c.id === location.companyId);
+        if (!company?.departments.some(d => d.id === location.departmentId) || realpathSync(directory) !== company.repo) {
+            throw invalid("The room or its project has changed. Reopen the door and try again.");
+        }
+    }
+    async create(target) {
+        const { harness, location } = target;
+        const directory = projectDir(target.directory);
+        let options;
+        if (harness === "codex-cli") {
+            const available = await readCodexChatCatalog(directory);
+            options = catalog(choices(available.models), available.provider + "/" + available.model, available.effort);
+        }
+        else if (harness === "pi") {
+            options = { ...catalog(await piModels(directory)), note: "Pi keeps the selected model for this session." };
+        }
+        else {
+            options = { ...catalog(await chamberModels(directory)), note: "Uses OpenChamber permissions." };
+        }
+        return { options, deliver: async (input) => {
+                if (location)
+                    this.checkRoom(directory, location);
+                const title = target.title || defaultAgentName(crypto.randomUUID(), this.activity.recentNames());
+                let result;
+                if (harness === "openchamber") {
+                    if (!input.model || target.sandbox)
+                        throw invalid("Choose an OpenChamber model and use its native permissions.");
+                    const { sessionId } = await sendChamberChat({ ...input, directory, model: input.model, title });
+                    result = { id: "openchamber:" + sessionId, queued: true };
+                }
+                else {
+                    const agent = await this.controller.startChat({ title, directory, text: input.text,
+                        backend: harness === "pi" ? "pi-rpc" : "codex-cli", sandbox: target.sandbox ?? "read_only",
+                        ...selected(options.models, input) });
+                    result = { id: "control:" + agent.agent_id, agentId: agent.agent_id, queued: true };
+                }
+                if (location)
+                    this.store.db.prepare("insert or replace into chat_locations values (?, ?, ?)")
+                        .run(result.id, location.companyId, location.departmentId);
+                return { ...result, projectId: projectKey(directory) };
+            } };
+    }
+}

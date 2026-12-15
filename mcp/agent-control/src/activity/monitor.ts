@@ -1,0 +1,251 @@
+import { createHash } from "node:crypto";
+import { basename, dirname, join, resolve } from "node:path";
+import { agentConversationThreadId, supervisorState } from "../core/agent-conversation-identity.js";
+import { agentRuntimePath } from "../core/paths.js";
+import { activeCodexVoiceThreads } from "../adapters/codex-voice-presence.js";
+import type { AgentRecord } from "../core/types.js";
+import type { SqliteStore } from "../storage/sqlite-store.js";
+import { codexActiveGoalItems, codexActivity } from "./codex.js";
+import { label, recentSignal, record, type Observation } from "./local.js";
+import { openChamberActivity } from "./openchamber.js";
+import { piActivity, piMessages } from "./pi.js";
+import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivitySnapshot, type ActivitySource, type ActivityState } from "./types.js";
+
+function controllerState(status: string, updated: number, now: number): ActivityState {
+  switch (status) {
+    case "starting": case "running": case "stopping": return recentSignal(updated, now);
+    case "planned": return "unknown";
+    case "queued": return "queued";
+    case "blocked": case "waiting_for_input": return "waiting";
+    case "completed": case "stopped": case "failed": return status;
+    default: return "unknown";
+  }
+}
+
+export function managed(agent: AgentRecord, now: number, openChamberId?: string): Observation {
+  const supervisor = agent.backend === "codex-cli" || agent.backend === "pi-rpc" ? supervisorState(agent) : null;
+  const source: ActivitySource = agent.backend === "pi-rpc" ? "pi" : agent.backend === "opencode-server" ? "openchamber"
+    : agent.backend === "codex-cli" ? "codex-cli" : agent.backend.startsWith("codex-") ? "codex" : "control";
+  const native = source === "openchamber" ? agent.backend_handle?.sessionId
+    : source === "pi" ? supervisor?.session_id
+    : source === "codex-cli" ? supervisor?.thread_id : agentConversationThreadId(agent);
+  const identity = typeof native === "string" && native ? `${source === "codex-cli" ? "codex" : source}:${native}` : openChamberId;
+  const updatedAt = supervisor ? Date.parse(String(supervisor.updated_at)) : Date.parse(agent.updated_at);
+  let state = controllerState(String(supervisor?.status ?? agent.status), updatedAt, now);
+  if (state === "waiting" && (agent.role === "observer" || agent.role === "orchestrator")) state = "unknown";
+  const item: Observation = {
+    id: identity ?? `control:${agent.agent_id}`, agentId: agent.agent_id, runId: agent.run_id,
+    name: label(agent.title), directory: agent.repo_dir, model: label(agent.model) || undefined,
+    updatedAt, state, source,
+    definitionId: typeof agent.backend_handle?.definition_id === "string" ? agent.backend_handle.definition_id : undefined
+  };
+  const path = supervisor?.session_file;
+  if (source === "pi" && typeof native === "string" && typeof path === "string") {
+    if (Array.isArray(supervisor?.deliveries)) {
+      item.deliveries = supervisor.deliveries.flatMap(value => {
+        const receipt = record(value);
+        if (typeof receipt?.message_id !== "string" || typeof receipt.source_thread_id !== "string" ||
+            typeof receipt.delivered_at !== "number" || !Number.isSafeInteger(receipt.delivered_at) ||
+            receipt.delivered_at < now - DELIVERY_WINDOW_MS || receipt.delivered_at > now) return [];
+        return [{ id: `pi-delivery:${agent.agent_id}:${receipt.message_id}`, from: `codex:${receipt.source_thread_id}`,
+          to: item.id, observedAt: receipt.delivered_at }];
+      });
+    }
+    const root = join(agentRuntimePath(agent.run_id, agent.agent_id), "pi-rpc", "pi", "sessions");
+    item.messages = (before, includeTools) => piMessages(root, path, native, before, includeTools);
+  }
+  return item;
+}
+
+function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<string, Observation>, voice: Set<string>, now: number, since: number) {
+  const byAgent = new Map<string, string>();
+  const activeGoals = store.db.prepare("select distinct agent_id from goals where status in ('active', 'continue')").all() as { agent_id: string }[];
+  // An assignment owns a run, not the reusable definition or project folder.
+  // Its coordinator and workers already have a home in the named company.
+  const officeRuns = new Set(agents.filter(a => a.role === "office_member").map(a => a.run_id));
+  const byRun = new Map(store.listConsoleRuns().map(run => [run.run_id, run]));
+  const parents = new Map(store.listAgentLinks().filter(link => link.type === "parent_child")
+    .map(link => [link.target_agent_id, link.source_agent_id]));
+  const requests = store.db.prepare("select run_id, thread_id from run_requesters").all() as { run_id: string; thread_id: string }[];
+  const requester = new Map(requests.map(row => [row.run_id, `codex:${row.thread_id}`]));
+  const pending = new Set((store.db.prepare(`select agent_id from user_questions where state='pending'
+    union select agent_id from permission_requests where state='pending' and lease_until>=?`).all(now) as { agent_id: string }[])
+    .map(row => row.agent_id));
+  // OpenCode records the launch ids before the controller receives the session id.
+  // Never expose unverified metadata as a navigation target.
+  const launches = new Map<string, string>();
+  for (const item of items.values()) {
+    if (item.source === "openchamber" && item.runId && item.agentId) launches.set(`${item.runId}/${item.agentId}`, item.id);
+    delete item.runId;
+    delete item.agentId;
+  }
+  const owners = new Map<string, string>();
+  for (const agent of agents) {
+    const candidate = managed(agent, now, agent.backend === "opencode-server" ? launches.get(`${agent.run_id}/${agent.agent_id}`) : undefined);
+    const id = candidate.id;
+    byAgent.set(agent.agent_id, id);
+    if (agent.role === "orchestrator") owners.set(agent.run_id, id);
+    const previous = items.get(id);
+    if (previous) {
+      // A conversation can be both an observer and a worker across several runs.
+      // Its own turn is more informative than a passive observer's registration.
+      if (agent.role === "observer" || (previous.agentId && previous.updatedAt > candidate.updatedAt)) continue;
+      const supervised = candidate.source === "pi" || candidate.source === "codex-cli";
+      const useController = (supervised || (previous.state === "unknown" && agent.backend !== "codex-session"))
+        && candidate.state !== "unknown" && candidate.updatedAt >= previous.updatedAt;
+      if (!useController) {
+        candidate.state = previous.state;
+        candidate.updatedAt = previous.updatedAt;
+      }
+      if (candidate.source !== "codex-cli") candidate.source = previous.source;
+      if (agent.role === "orchestrator" || agent.backend === "codex-session") candidate.name = previous.name;
+      candidate.parentId = previous.parentId;
+      candidate.goalActive = previous.goalActive;
+      candidate.messages ??= previous.messages;
+      candidate.model ??= previous.model;
+      candidate.directory ||= previous.directory;
+    }
+    if (pending.has(agent.agent_id)) candidate.state = "waiting";
+    items.set(id, candidate);
+  }
+  for (const { agent_id } of activeGoals) {
+    const item = items.get(byAgent.get(agent_id) ?? "");
+    if (item) item.goalActive = true;
+  }
+  for (const item of items.values()) {
+    if ((item.source === "codex" || item.source === "codex-cli") && item.id.startsWith("codex:") && voice.has(item.id.slice("codex:".length))) {
+      item.voiceActive = true;
+    }
+    if (item.runId && officeRuns.has(item.runId)) item.inOffice = true;
+    if (!item.agentId || !item.runId || item.parentId) continue;
+    const run = byRun.get(item.runId);
+    item.parentId = [byAgent.get(parents.get(item.agentId) ?? ""), byAgent.get(run?.created_by_agent_id ?? ""),
+      owners.get(run?.parent_run_id ?? ""), requester.get(item.runId)]
+      .find(id => id && id !== item.id && items.has(id));
+  }
+
+  const visible = new Set<string>();
+  for (const item of items.values()) {
+    if (item.updatedAt < since && !pending.has(item.agentId ?? "") && item.state !== "working" && !item.voiceActive) continue;
+    let current: Observation | undefined = item;
+    while (current && !visible.has(current.id)) {
+      visible.add(current.id);
+      current = current.parentId ? items.get(current.parentId) : undefined;
+    }
+  }
+  for (const id of items.keys()) if (!visible.has(id)) items.delete(id);
+}
+
+// A label can change when a similarly named folder enters the history window.
+// Keep the identity stable across sources and never serialize the working path.
+export function projectKey(path: string) {
+  return createHash("sha256").update(resolve(path)).digest("hex").slice(0, 24);
+}
+
+function activityProjects(items: Iterable<Observation>) {
+  const projects = new Map<string, { projectId: string; project: string }>();
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (!item.directory || typeof item.directory !== "string") continue;
+    const path = resolve(item.directory);
+    item.directory = path;
+    if (projects.has(path)) continue;
+    const project = basename(path) || path;
+    const projectId = projectKey(path);
+    projects.set(path, { project, projectId });
+    for (const key of new Set([project, join(basename(dirname(path)), project)])) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  for (const [path, entry] of projects) {
+    if (counts.get(entry.project) === 1) continue;
+    const longer = join(basename(dirname(path)), entry.project);
+    entry.project = counts.get(longer) === 1 ? longer : longer + " · " + entry.projectId.slice(0, 5);
+  }
+  return projects;
+}
+
+/** Browser-only observation. No adapter polling, attachment, status writes or session resumes. */
+export class ActivityMonitor {
+  private observed = new Map<boolean, Map<string, Observation>>();
+  private inFlight = new Map<boolean, Promise<ActivitySnapshot>>();
+
+  constructor(private store: SqliteStore) {}
+
+  snapshot(all = false): Promise<ActivitySnapshot> {
+    const running = this.inFlight.get(all);
+    if (running) return running;
+    const task = this.collect(all).finally(() => this.inFlight.delete(all));
+    this.inFlight.set(all, task);
+    return task;
+  }
+
+  find(id: string) {
+    return this.observed.get(false)?.get(id) ?? this.observed.get(true)?.get(id);
+  }
+
+  recentNames() {
+    return Array.from(this.observed.get(false)?.values() ?? [], item => item.name);
+  }
+
+  directories() {
+    return [...this.observed.get(false)?.values() ?? []].sort((a,b) => b.updatedAt - a.updatedAt)
+      .flatMap(item => item.directory ? [item.directory] : []);
+  }
+
+  messages(id: string, before?: number, includeTools = false) {
+    const read = this.find(id)?.messages;
+    return read?.(before, includeTools) ?? { messages: [] };
+  }
+
+  private async collect(all: boolean): Promise<ActivitySnapshot> {
+    const now = Date.now(), since = all ? 0 : now - 7 * 86400_000;
+    const sources: ActivitySnapshot["sources"] = {
+      codex: "unavailable", "codex-cli": "unavailable", pi: "unavailable", openchamber: "unavailable", control: "local"
+    };
+    const items = new Map<string, Observation>();
+    const deliveries: ActivityDelivery[] = [];
+    const agents = this.store.listAgents();
+    const voice = activeCodexVoiceThreads(this.store.db, now);
+    const attached = new Set([...voice, ...agents.flatMap(agent => {
+      const id = agent.backend_handle?.thread_id;
+      return typeof id === "string" ? [id] : [];
+    })]);
+    const chamber = openChamberActivity(now, since).catch(() => null);
+    try {
+      const codex = codexActivity(now, since, attached);
+      for (const item of codex.items) items.set(item.id, item);
+      deliveries.push(...codex.deliveries);
+      sources.codex = sources["codex-cli"] = "local";
+    } catch { /* Each source can be absent or temporarily locked. */ }
+    try {
+      for (const item of piActivity(now, since)) items.set(item.id, item);
+      sources.pi = "local";
+    } catch { /* Managed Pi workers are still available through the controller. */ }
+    const result = await chamber;
+    if (result) {
+      for (const item of result.items) items.set(item.id, item);
+      sources.openchamber = result.signal;
+      deliveries.push(...result.deliveries);
+    }
+    mergeManaged(this.store, agents, items, voice, now, since);
+    for (const id of codexActiveGoalItems()) {
+      const item = items.get(id);
+      if (item) item.goalActive = true;
+    }
+    const snapshot: ActivitySnapshot = { items: [], observedAt: now, sources };
+    const projects = activityProjects(items.values());
+    for (const { messages, directory, deliveries: controllerDeliveries, ...item } of items.values()) {
+      if (controllerDeliveries) deliveries.push(...controllerDeliveries);
+      if (item.parentId === item.id || !items.has(item.parentId ?? "")) delete item.parentId;
+      if (messages) {
+        item.hasTranscript = true;
+      }
+      snapshot.items.push({ ...item, ...(projects.get(directory ?? "") ?? { project: "" }) });
+    }
+    const visibleDeliveries = deliveries.filter(delivery => items.has(delivery.to));
+    if (visibleDeliveries.length) snapshot.deliveries = visibleDeliveries.sort((a, b) => a.observedAt - b.observedAt);
+    this.observed.set(all, items);
+    return snapshot;
+  }
+}

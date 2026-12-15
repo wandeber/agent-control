@@ -1,0 +1,28 @@
+export type ChatHarness = "codex-cli" | "pi" | "openchamber";
+export interface ChatModel {
+  id: string;
+  label: string;
+  provider: string;
+  efforts?: string[];
+  defaultEffort?: string;
+}
+
+export interface ChatOptions {
+  models: ChatModel[];
+  model?: string;
+  effort?: string;
+  /** A reason disables delivery. A note explains a constraint without disabling it. */
+  reason?: string;
+  note?: string;
+}
+
+export interface ChatLocation { companyId: string; departmentId: string }
+export interface ChatProject { directory: string; id: string; name: string }
+export interface ChatReceipt { id: string; agentId?: string; queued?: boolean; projectId?: string }
+export type ChatTarget = { id: string } | { agentId: string } | {
+  harness: ChatHarness;
+  directory: string;
+  title?: string;
+  sandbox?: "read_only" | "workspace";
+  location?: ChatLocation;
+};
