@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { configureAgentDefinition, fetchAgentDefinitionInventory } from "@/lib/api";
 import { createAgentDraft, suggestedAgentName, type AgentCatalogResult } from "@/lib/agent-definitions";
-import { newDepartment, office, type Company, type CompanyDraft, type Department } from "@/lib/office";
+import { newDepartment, office, projectFolderExample, type Company, type CompanyDraft, type Department } from "@/lib/office";
 import { AgentCharacter, CharacterPicker, useAgentAppearances } from "./agent-character";
 
 export function OfficeDialog({title, onClose, className = "", children}: {title:string; onClose:()=>void; className?:string; children:ReactNode}) {
@@ -122,7 +122,7 @@ export function CompanyEditor({initial,title,catalog,startAt,onClose,onSaved}: {
     <form onSubmit={e => {e.preventDefault(); if (valid && !save.isPending) save.mutate();}}>
       <div className="office-form-body">
         <div className="office-pair"><label>Company name<input value={draft.name} required maxLength={80} placeholder="Pixel Works" onChange={e => setDraft({...draft,name:e.target.value})}/></label>
-          <label>Project folder<input value={draft.repo} disabled={!!draft.id} required placeholder="/absolute/path/to/project" onChange={e => setDraft({...draft,repo:e.target.value})}/></label></div>
+          <label>Project folder<input value={draft.repo} disabled={!!draft.id} required placeholder={projectFolderExample()} onChange={e => setDraft({...draft,repo:e.target.value})}/></label></div>
         <label>Company goal<input value={draft.goal} maxLength={4000} placeholder="Create a playable prototype" onChange={e => setDraft({...draft,goal:e.target.value})}/></label>
         <div className="office-tabs">
           {draft.departments.map((d,i) => <button type="button" key={d.id} aria-pressed={current === i} onClick={() => setCurrent(i)}>{d.name || "New department"} · {d.members.length}</button>)}

@@ -37,14 +37,14 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
   return <section className="office-building office-common">
     {outside ? <Facade name="Company" count={windows.length || 1} sign={usageSign}>
       {windows.length ? windows.map(group => <DepartmentWindow key={group.id} id={projectWindow(group)}
-        name={group.name} onEnter={enter} signal={departmentSignal(group.states, undefined, offline)}/>)
+        name={group.name} project onEnter={enter} signal={departmentSignal(group.states, undefined, offline)}/>)
         : <DepartmentWindow id="general" name="General" signal={signal} onEnter={enter}/>}
     </Facade> :
       <OfficeFloor sign={usageSign}>
         <article key={room} className="office-room" data-department={room} aria-label={title}>
           <div className="office-sign">
             <button type="button" onClick={showRoster} aria-label={title + " · Sessions and history"} title="Sessions and history">
-              <strong>{title}</strong>
+              <strong className="truncate-start" title={title}>{title}</strong>
               <span data-active={signal.working > 0} data-waiting={signal.waiting} title={signal.caption}>
                 <i/>{signal.waiting && signal.working ? signal.working + " working · ?" : signal.waiting ? "Waiting" : signal.caption}
               </span>

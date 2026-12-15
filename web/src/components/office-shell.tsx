@@ -1,20 +1,22 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, ArrowRight, Building2, ChartNoAxesColumn, Check, ChevronDown, CircleStop, CopyPlus, Crown, Folder,
+import { ArrowUpRight, ArrowRight, Building, Building2, ChartNoAxesColumn, Check, ChevronDown, CircleStop, CopyPlus, Crown, Folder,
   History, Menu, MessagesSquare, Network, Pencil, MessageCircle, Plus, Radio, SquarePen, SendHorizontal, Users, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { fetchAgentDefinitions } from "@/lib/api";
 import { activityTree, conversationKey, elapsed, stateNames, type ActivityBranch, type ActivityDelivery, type ActivityItem } from "@/lib/activity";
-import { activityProjectId, commonCompanyId, commonOffice, copyCompany, departmentSignal, deskPauseMs, newDepartment, office, officePose, type Assignment, type Company, type CompanyDraft,
+import { activityProjectId, commonCompanyId, commonOffice, copyCompany, departmentSignal, deskPauseMs, newDepartment, office, officePose, projectFolderName, type Assignment, type Company, type CompanyDraft,
   type Channel, type Department, type OfficeProject, type ThreadSummary, type OfficeState } from "@/lib/office";
+import { MenuButton } from "./menu-button";
 import { NewChat } from "./conversation";
 import type { ChatReceipt } from "@/lib/chat";
+import { desktopConversationHash, openDesktopConversation, type DesktopConversation, type DesktopWindow } from "@/lib/desktop-console";
 import { AgentCharacter, useAgentAppearances } from "./agent-character";
 import { ActivityDetail, useActivitySnapshot } from "./activity-shell";
 import { CommonOffice, CommonRoster, projectWindow } from "./office-common";
 import { useConsoleSelection } from "./console-selection";
-import { OfficeConversations, channelLabel, channelName } from "./office-communications";
+import { OfficeConversations, channelLabel, channelName, identityColors } from "./office-communications";
 import { isVisit, PaperFlights, useExchanges, type Exchange } from "./office-exchanges";
 import { City } from "./office-city";
 import { DepartmentWindow, Facade, LightKey, OfficeFloor } from "./office-exterior";
@@ -26,50 +28,38 @@ import { OfficeScene, type SceneMember } from "./office-scene";
 import { OfficeUsage, OfficeUsageBillboard, type OfficeUsageSelection } from "./office-usage";
 import type { BrowserOfficeControl } from "./browser-office-control";
 
+type ConversationModal = { kind:"generalChats" } | { kind:"agentChat"; item: ActivityItem } | ({ kind:"channels" } & Channel);
 type Modal =
-  | { kind:"generalChats" }
-  | { kind:"agentChat"; item: ActivityItem }
+  | ConversationModal
   | { kind:"directory"; all:boolean }
   | { kind:"newChat"; department?: Department }
   | { kind:"edit";draft:CompanyDraft;title:string;startAt:number }
-  | ({ kind:"channels" } & Channel)
   | { kind:"assign";departmentId?:string }
   | { kind:"history";departmentId?:string }
   | { kind:"stop";jobId:string };
 const selectedKey = "agent-control.office.company";
 const directoryKey = ["office","companies"];
-const home = (repo:string) => repo.split("/").filter(Boolean).at(-1) ?? repo;
+const desktopProjectKey = "agent-control.desktop.project";
+const desktopDepartmentKey = "agent-control.desktop.department";
 
-function MenuButton({label, trigger, children, className = ""}: {
-  label:string; trigger:ReactNode; children:ReactNode; className?:string;
-}) {
-  const [expanded,setExpanded] = useState(false);
-  const wrapper = useRef<HTMLDivElement>(null);
-  const toggle = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!expanded) return;
-    const dismiss = (event:Event) => {
-      if (!wrapper.current?.contains(event.target as Node)) setExpanded(false);
-    };
-    const close = (event:KeyboardEvent) => {
-      if (event.key === "Escape") { setExpanded(false); toggle.current?.focus(); }
-    };
-    document.addEventListener("pointerdown",dismiss);
-    document.addEventListener("focusin",dismiss);
-    document.addEventListener("keydown",close);
-    return () => {
-      document.removeEventListener("pointerdown",dismiss);
-      document.removeEventListener("focusin",dismiss);
-      document.removeEventListener("keydown",close);
-    };
-  },[expanded]);
-  return <div ref={wrapper} className={"office-menu " + className}>
-    <button ref={toggle} type="button" aria-label={label} title={label} aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{trigger}</button>
-    {expanded && <div className="office-popover" onClick={event => {
-      if ((event.target as Element).closest("button")) { toggle.current?.focus(); setExpanded(false); }
-    }}>{children}</div>}
-  </div>;
+function conversationModal(modal: Modal | undefined): modal is ConversationModal {
+  return modal?.kind === "agentChat" || modal?.kind === "channels" || modal?.kind === "generalChats";
+}
+
+type DesktopOffice = {
+  mode: DesktopWindow;
+  chat?: DesktopConversation;
+  sceneRequest?: { outside: boolean };
+  finishSceneRequest: () => void;
+  openChat: (target: DesktopConversation) => void;
+  recordChat: (target: DesktopConversation) => void;
+  openOffice: () => void;
+};
+
+function CompanyIcon({ id, size = 20 }: { id?: string; size?: number }) {
+  if (!id) return <Building2 size={size} aria-hidden="true"/>;
+  const [light, dark] = identityColors(id);
+  return <Building size={size} aria-hidden="true" style={{ color: `light-dark(${dark}, ${light})` }}/>;
 }
 
 function TeamHistory({company,jobs,departmentId,onOpen,onClose}: {
@@ -208,7 +198,7 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
   const signal = departmentSignal(members.map(m => m.state), recent?.status, offline);
   if (onEnter) return <DepartmentWindow id={d.id} name={d.name} signal={signal} onEnter={onEnter}/>;
   return <article className="office-room" inert={!!onEmpty} data-department={d.id} aria-label={d.name}>
-    <MenuButton className="office-sign" label={"Department · "+d.name} trigger={<>
+    <MenuButton className="office-menu office-sign" panelClassName="office-popover" label={"Department · "+d.name} trigger={<>
       <strong>{d.name}</strong>
       <span data-job={recent?.status} data-active={signal.working > 0} data-waiting={signal.waiting} title={signal.caption}>
         <i/>{signal.waiting ? "Waiting" : signal.caption}
@@ -242,7 +232,7 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
         const member = members.find(member => member.definitionId === id);
         openAgentChat(item ?? {
           id:"control:" + session.agentId, agentId:session.agentId, runId:session.runId, definitionId:id,
-          name:member?.name ?? "Agent", model:member?.model, project:home(data.company.repo), source:"control",
+          name:member?.name ?? "Agent", model:member?.model, project:projectFolderName(data.company.repo), source:"control",
           state:member?.state && member.state !== "idle" ? member.state : "unknown", updatedAt:now,
         });
       }}/>
@@ -250,16 +240,25 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
   </article>;
 }
 
-export function OfficeShell({onOpenConversation,navigation,browser}:{
-  onOpenConversation:()=>void; navigation:ReactNode; browser?:BrowserOfficeControl;
+export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
+  onOpenConversation:()=>void; navigation:ReactNode; browser?:BrowserOfficeControl; desktop?:DesktopOffice;
 }) {
+  const desktopChat = desktop?.chat;
+  const detached = desktop?.mode === "chat";
   const {setConnection,registerRefresh,selectRun,setSelectedAgentId,projectDir} = useConsoleSelection();
   const cache = useQueryClient();
   const [createdCompany,setCreatedCompany] = useState<string>();
-  const [selectedProject, setProject] = useState<OfficeProject>();
-  const [selectedDepartment, setDepartment] = useState<string>();
-  const [selected,setSelected] = useState(() => localStorage.getItem(selectedKey));
-  const [modal,show] = useState<Modal>();
+  const [selectedProject, setProject] = useState<OfficeProject | undefined>(() => {
+    if (desktop?.mode !== "main") return;
+    try {
+      const saved = sessionStorage.getItem(desktopProjectKey);
+      if (saved) return JSON.parse(saved) as OfficeProject;
+    } catch { /* An outdated project selection should not prevent startup. */ }
+  });
+  const [selectedDepartment, setDepartment] = useState<string | undefined>(() =>
+    desktop?.mode === "main" ? sessionStorage.getItem(desktopDepartmentKey) ?? undefined : undefined);
+  const [selected,setSelected] = useState(() => detached ? null : localStorage.getItem(selectedKey));
+  const [modal, setModal] = useState<Modal>();
   const [usageSelection,setUsageSelection] = useState<OfficeUsageSelection>();
   const [connections,setConnections] = useState(false);
   const [chat,open] = useState<string>();
@@ -277,7 +276,8 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
   const directory = useQuery({queryKey:directoryKey,queryFn:() => office<{companies:Company[];directory:string}>(""),refetchInterval:10000});
   const catalog = useQuery({queryKey:["office","agents"],queryFn:fetchAgentDefinitions,refetchInterval:20000});
   const companies = directory.data?.companies ?? [];
-  const id = companies.find(c => c.id === selected)?.id;
+  const workspaceId = desktopChat?.companyId ?? selected;
+  const id = companies.find(c => c.id === workspaceId)?.id;
   const common = !id && !!directory.data;
   const state = useQuery({queryKey:["office","state",id],queryFn:() => office<OfficeState>("/state?id="+id),
     enabled:!!id,refetchInterval:2000,retry:false,refetchOnWindowFocus:"always"});
@@ -290,13 +290,48 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
     [activity.data?.deliveries, officeOpenedAt]);
   const shared = useMemo(() => common && activity.data ? commonOffice(activity.data.items, activity.data.observedAt) : undefined,
     [common, activity.data]);
-  const project = shared?.projects.find(p => p.id === selectedProject?.id) ?? selectedProject;
+  const project = desktopChat?.companyId
+    ? shared?.projects.find(p => p.id === desktopChat.projectId)
+    : shared?.projects.find(p => p.id === selectedProject?.id) ?? selectedProject;
+  useEffect(() => {
+    if (desktop?.mode !== "main" || desktopChat) return;
+    if (selectedProject) sessionStorage.setItem(desktopProjectKey, JSON.stringify(selectedProject));
+    else sessionStorage.removeItem(desktopProjectKey);
+    if (selectedDepartment) sessionStorage.setItem(desktopDepartmentKey, selectedDepartment);
+    else sessionStorage.removeItem(desktopDepartmentKey);
+  }, [desktop?.mode, desktopChat, selectedDepartment, selectedProject]);
+  const scope = { companyId: id ?? commonCompanyId, projectId: project?.id };
+  const show = (next: Modal | undefined) => {
+    if (!desktop || !conversationModal(next)) {
+      setModal(next);
+      return;
+    }
+    setModal(undefined);
+    open(undefined);
+    setDesktopPreview(next.kind === "agentChat" ? next.item : undefined);
+    desktop.openChat({ ...scope,
+      projectId: next.kind === "agentChat" && project?.id !== activityProjectId(next.item) ? undefined : scope.projectId,
+      conversationKey: next.kind === "agentChat" ? conversationKey(next.item) : undefined,
+      channel: next.kind === "channels" ? next : undefined
+    });
+  };
   const focusOffice = useCallback((out: boolean, target?: string) => {
     if (common) setProject(out ? undefined : shared?.projects.find(p => projectWindow(p) === target));
     else setDepartment(out ? undefined : target);
   }, [common, shared]);
   const {stage, outside, zoom, showOutside} = useOfficeZoom(common ? commonCompanyId : company?.id,
-    company?.departments.length ?? 1, !!modal || !!chat || !!usageSelection, focusOffice);
+    company?.departments.length ?? 1, !!modal || !!chat || !!usageSelection || !!desktopChat, focusOffice);
+  const sceneRequest = desktop?.sceneRequest;
+  const finishSceneRequest = desktop?.finishSceneRequest;
+  useEffect(() => {
+    if (!sceneRequest || desktopChat || (!common && !company)) return;
+    showOutside(sceneRequest.outside);
+    setModal(undefined);
+    open(undefined);
+    setUsageSelection(undefined);
+    if (sceneRequest.outside && shell.current) shell.current.scrollTop = 0;
+    finishSceneRequest?.();
+  }, [sceneRequest, finishSceneRequest, desktopChat, common, company, showOutside]);
   const visibleDepartment = !outside && (company?.departments.find(room => room.id === selectedDepartment)
     ?? (company?.departments.length === 1 ? company.departments[0] : undefined));
   const usageScope: OfficeUsageSelection = {
@@ -311,7 +346,13 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
     if (outside) { setConnections(false); setReplay(undefined); setCreatedCompany(undefined); }
   }, [outside]);
   const expanded = modal?.kind === "directory" && modal.all;
-  const history = useActivitySnapshot(true, expanded);
+  const [desktopPreview, setDesktopPreview] = useState<ActivityItem>();
+  const activeDesktopItem = desktopChat?.conversationKey
+    ? activity.data?.items.find(i => conversationKey(i) === desktopChat.conversationKey) : undefined;
+  const history = useActivitySnapshot(true, expanded || Boolean(desktopChat?.conversationKey && !activeDesktopItem));
+  const desktopItem = activeDesktopItem ?? (desktopChat?.conversationKey
+    ? history.data?.items.find(i => conversationKey(i) === desktopChat.conversationKey) : undefined)
+    ?? (desktopPreview && conversationKey(desktopPreview) === desktopChat?.conversationKey ? desktopPreview : undefined);
   const { branches, companySessions } = useMemo(() => {
     const index = new Map<string,ActivityBranch>();
     const companySessions: ActivityItem[] = [];
@@ -337,7 +378,7 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
   const roots = new Set((data?.sessions ?? []).flatMap(s => branches.get(s.agentId)?.item.id ?? []));
   const arrival = started && activity.data?.items.find(i => i.id === started.id || (started.agentId && i.agentId === started.agentId));
   const focused = activity.data?.items.find(i => i.id === chat || conversationKey(i) === chat) ??
-    (expanded ? history.data?.items.find(i => i.id === chat) : undefined);
+    (expanded || desktopChat ? history.data?.items.find(i => i.id === chat || conversationKey(i) === chat) : undefined);
   const names = new Map(catalog.data?.agents.map(a => [a.definition_id,a.name]));
   const models = new Map(catalog.data?.agents.map(a => [a.definition_id,a.model]));
   const now = Math.max(state.dataUpdatedAt, state.errorUpdatedAt) || Date.now();
@@ -351,10 +392,20 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
   const play = (post:ThreadSummary) => {
     close();
     setReplay({post,until:Date.now()+10000});
+    if (desktopChat && desktop) {
+      desktop.openOffice();
+      showOutside(false);
+      setDepartment(post.from);
+      return;
+    }
     if (outside) { zoom(false, post.from); return; }
     const node = floor.current?.querySelector('[data-department="' + CSS.escape(post.from) + '"]');
     node?.scrollIntoView({block:"nearest"});
   };
+  useEffect(() => {
+    if (!replaying || outside || desktopChat || !desktop) return;
+    floor.current?.querySelector('[data-department="' + CSS.escape(replaying.from) + '"]')?.scrollIntoView({block:"nearest"});
+  }, [replaying, outside, desktopChat, desktop?.mode]);
   const choose = (key:string, created = false) => {
     setProject(undefined);
     setDepartment(undefined);
@@ -453,7 +504,7 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
     }
     if (!shell.current || dialogRevision !== intent.id || (target?.view === "building" && !outside) || (departmentId && outside)) return;
     const node = shell.current;
-    const dialog = node.querySelector<HTMLDialogElement>("dialog[data-office-conversations][open]");
+    const dialog = node.querySelector<HTMLElement>("dialog[data-office-conversations][open], .desktop-conversations-view [data-office-conversations]");
     if (wantsDialog !== Boolean(dialog) || (item && dialog?.dataset.conversationId !== conversationId)) return;
     if (channel && !dialog?.dataset.channel) return;
     const room = departmentId && node.querySelector<HTMLElement>('[data-department="' + CSS.escape(departmentId) + '"]:not([inert])');
@@ -472,26 +523,22 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
   const notice = replaying ?? recent.at(-1) ?? data?.threads[0];
   const switcher = <div className="office-switch">
     <button aria-pressed={common && project === undefined} onClick={() => choose(commonCompanyId)}>
-      {common && project === undefined ? <Check size={16}/> : <Building2 size={16}/>}Company · All projects
+      <CompanyIcon size={16}/>Company · All projects{common && project === undefined && <Check size={16}/>}
     </button>
     {companies.map(c => <button key={c.id} title={c.repo} aria-pressed={c.id===id} onClick={() => choose(c.id)}>
-      {c.id===id ? <Check size={16}/> : <Building2 size={16}/>}{c.name} · {home(c.repo)}
+      <CompanyIcon id={c.id} size={16}/>{c.name} · {projectFolderName(c.repo)}{c.id===id && <Check size={16}/>}
     </button>)}
   </div>;
   const showRoster = () => show({kind:"directory", all:false});
   const newChat = () => show({kind:"newChat"});
   const createChat = <button type="button" aria-label="New chat" title="New chat" onClick={newChat}>
-    <SquarePen size={18}/><span>New chat</span>
-  </button>;
-  const usageButton = <button type="button" aria-label="Limits and usage" title="Limits and usage" onClick={() => setUsageSelection({companyId:company?.id})}>
-    <ChartNoAxesColumn size={18}/><span>Usage</span>
+    <SquarePen size={19} aria-hidden="true"/>
   </button>;
   const zoomButton = <button type="button" className="office-zoom" onClick={() => zoom(!outside)}
     aria-label={outside ? "Zoom in to offices" : "Zoom out to building"}
     title={outside ? "Zoom in to offices (+)" : "Zoom out to building (−)"}
     aria-keyshortcuts={outside ? "Plus" : "Minus"}>
-    {outside ? <ZoomIn size={19}/> : <ZoomOut size={19}/>}
-    <span>{outside ? "Offices" : "Building"}</span>
+    {outside ? <ZoomIn size={20} aria-hidden="true"/> : <ZoomOut size={20} aria-hidden="true"/>}
   </button>;
   const usageSign = <OfficeUsageBillboard selection={usageScope} label={usageLabel}
     onDetails={() => setUsageSelection(usageScope)}/>;
@@ -503,17 +550,95 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
       deliveries={freshDeliveries} pauseVisits={!!modal || !!chat}
       onEnter={outside ? department => zoom(false, department) : undefined}/>
   );
-  return <main ref={shell} className="office-shell" data-view={outside ? "building" : "offices"}>
+  const conversationView = conversationModal(modal) ? modal : undefined;
+  const showConversations = desktopChat || conversationView;
+  const invalidWorkspace = desktopChat?.companyId && desktopChat.companyId !== commonCompanyId && directory.data && !id;
+  const desktopPending = desktopChat && !offline && (!directory.data || !activity.data || (!!id && !data)
+    || (desktopChat.conversationKey && !desktopItem && history.isPending));
+  const desktopUnavailable = desktopChat && (invalidWorkspace || (offline && (!activity.data || (!!id && !data)))
+    || Boolean(desktopChat.conversationKey && !desktopPending && !desktopItem));
+  const conversations = showConversations && !desktopPending && !desktopUnavailable &&
+    <OfficeConversations key={desktopChat ? desktopConversationHash(desktopChat) : dialogRevision}
+      workspace={company?.name ?? project?.name ?? "General"}
+      inline={!!desktopChat} detached={detached}
+      initialItem={desktopChat ? desktopItem : conversationView?.kind === "agentChat" ? conversationView.item : undefined}
+      initialChannel={desktopChat ? desktopChat.channel : conversationView?.kind === "channels" ? conversationView : undefined}
+      items={company ? companySessions : generalSessions}
+      onUsage={item => setUsageSelection({companyId:company?.id,threadId:item.id,threadName:item.name})}
+      companyChannels={company && data ? {company,names,threads:data.threads,onSent:refresh,onReplay:play} : undefined}
+      onClose={desktopChat ? undefined : close}
+      onSelect={desktopChat && desktop && !detached ? target => desktop.recordChat({ ...scope, ...target }) : undefined}
+      onPopOut={desktopChat && !detached ? item => openDesktopConversation({ ...scope, conversationKey:conversationKey(item) }) : undefined}
+      onNewChat={desktopChat && !detached ? newChat : undefined}
+      workspacePicker={desktopChat && !detached && companies.length > 0 && <select className="desktop-workspace-picker" aria-label="Conversation workspace"
+        value={scope.companyId} onChange={event => {
+          choose(event.target.value);
+          desktop?.openChat({companyId:event.target.value});
+        }}>
+        <option value={commonCompanyId}>General</option>
+        {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>}
+      onOpen={detached ? undefined : item => {
+        if (company && item.runId && item.agentId && (!item.hasTranscript || item.state === "waiting")) {
+          onRun(item.runId, item.agentId);
+        } else {
+          open(conversationKey(item));
+        }
+      }}/>;
+  const startConversation = modal?.kind === "newChat" && <NewChat close={close}
+    projectId={project?.id} initialProject={company?.repo ?? (!project ? projectDir || undefined : undefined)}
+    room={company && modal.department ? { companyId:company.id, departmentId:modal.department.id, name:modal.department.name } : undefined}
+    onStarted={receipt => {
+      close();
+      if (company && !modal.department) {
+        choose(commonCompanyId);
+        if (desktopChat) desktop?.openChat({companyId:commonCompanyId});
+      } else if (common && project && receipt.projectId !== project.id) {
+        setProject(undefined);
+        if (desktopChat) desktop?.openChat({companyId:commonCompanyId});
+      }
+      if (outside && !desktopChat) zoom(false);
+      setStarted(receipt);
+    }}/>;
+  const arrivalPrompt = started && !modal && !chat && <aside className="office-arrival" role="status">
+    <button type="button" disabled={!arrival} onClick={() => {
+      if (arrival) {
+        if (desktopChat) openAgentChat(arrival);
+        else open(conversationKey(arrival));
+      }
+      setStarted(undefined);
+    }}>
+      <SquarePen size={15}/>{arrival ? "Open chat · " + arrival.name : "Starting conversation…"}
+    </button>
+    <button type="button" aria-label="Dismiss" onClick={() => setStarted(undefined)}><X size={14}/></button>
+  </aside>;
+  const conversationDetail = focused && <ActivityDetail key={focused.agentId ?? focused.id} item={focused} onClose={() => open(undefined)}
+    onRun={focused.runId && focused.agentId ? () => onRun(focused.runId!,focused.agentId!) : undefined}/>;
+  const usage = usageSelection && <OfficeUsage selection={usageSelection} sessions={activity.data?.items} onClose={() => setUsageSelection(undefined)}/>;
+  return <main ref={shell} className="office-shell" data-view={outside ? "building" : "offices"} data-conversations={!!desktopChat}>
+    {desktopChat ? <div className="desktop-conversations-view">
+      {desktopPending && <p className="desktop-conversations-status" role="status">Loading conversations…</p>}
+      {desktopUnavailable && <div className="desktop-conversations-status">
+        <p role="status">{invalidWorkspace ? "This workspace is no longer available."
+          : offline || history.isError ? "Could not load this conversation." : "This conversation is unavailable."}</p>
+        {!detached && <button type="button" onClick={() => desktop?.openChat(scope)}>Browse conversations</button>}
+      </div>}
+      {conversations}
+      {startConversation}
+      {arrivalPrompt}
+      {conversationDetail}
+      {usage}
+    </div> : <>
     <City/>
-    <header className="office-hud">
-      <MenuButton label="Agent Control" trigger={<Menu size={21}/>} className="office-navigation">
+    <header className="office-hud" data-tauri-drag-region={
+      desktop?.mode === "main" && window.__AGENT_CONTROL_PLATFORM__ === "macos" ? "" : undefined
+    }>
+      {navigation && <MenuButton label="Agent Control" trigger={<Menu size={21}/>} className="office-menu office-navigation" panelClassName="office-popover">
         {navigation}
-      </MenuButton>
+      </MenuButton>}
       {company && data ? <>
-        <MenuButton className="office-company" label={"Company and project · " + company.name} trigger={<>
-          <Building2 size={19}/><strong>{company.name}</strong>
-          <span title={company.repo}>{home(company.repo)}</span><ChevronDown size={15}/>
-        </>}>
+        <MenuButton className="office-menu office-company" panelClassName="office-popover" label={"Company and project · " + company.name}
+          trigger={<CompanyIcon id={company.id}/>}>
           <strong>{company.name}</strong>
           {company.goal && <p>{company.goal}</p>}
           <p><Folder size={14}/>{company.repo}</p>
@@ -526,9 +651,9 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
           <button onClick={() => show({kind:"history"})}><History size={16}/>Assignment history</button>
           <button aria-pressed={connections} onClick={() => { if (outside) zoom(false); setConnections(!connections); }}><Network size={16}/>{connections?"Hide":"Show"} connections</button>
         </MenuButton>
+        <span className="office-project truncate-start" title={company.repo}>{projectFolderName(company.repo)}</span>
         <div className="office-hud-tools">
           {zoomButton}
-          {usageButton}
           {createChat}
           {(connections || replaying) && <button className="office-optout" aria-label="Hide connections" onClick={() => {setConnections(false);setReplay(undefined);}}>
             <Network size={16}/><span>{replaying ? "Replay" : "Connections"}</span><X size={14}/>
@@ -542,9 +667,7 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
           </button>
         </div>
       </> : <>
-        <MenuButton className="office-company" label="Company and project · Company" trigger={<>
-          <Building2 size={19}/><strong>Company</strong><span>{project?.name ?? "All projects"}</span><ChevronDown size={15}/>
-        </>}>
+        <MenuButton className="office-menu office-company" panelClassName="office-popover" label="Company and project · Company" trigger={<CompanyIcon/>}>
           <p>Sessions outside your project companies appear here automatically.</p>
           {switcher}
           {!!shared?.projects.length && <>
@@ -557,19 +680,13 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
           <button onClick={showRoster} disabled={!activity.data}><History size={16}/>Sessions and history</button>
           <button disabled={!catalog.data} onClick={create}><Plus size={16}/>New company</button>
         </MenuButton>
+        {common && project && <span className="office-project truncate-start" title={project.name}>{project.name}</span>}
         {common && <div className="office-hud-tools">
           {project !== undefined && <button className="office-optout" title="All projects" aria-label="All projects" onClick={() => setProject(undefined)}>
             <X size={16}/><span>All projects</span>
           </button>}
           {zoomButton}
-          {usageButton}
-          <button type="button" aria-label="Sessions and history" title="Sessions and history" onClick={showRoster} disabled={!activity.data}>
-            <History size={18}/><span>Sessions</span>
-          </button>
           {createChat}
-          <button type="button" aria-label="Create a company" title="Create a company" onClick={create} disabled={!catalog.data}>
-            <Plus size={18}/><span>New company</span>
-          </button>
         </div>}
       </>}
     </header>
@@ -622,39 +739,13 @@ export function OfficeShell({onOpenConversation,navigation,browser}:{
           </div>
         </OfficeDialog>}
       </>}
-      {(modal?.kind === "agentChat" || modal?.kind === "generalChats" || modal?.kind === "channels") &&
-        <OfficeConversations key={dialogRevision} workspace={company?.name ?? project?.name ?? "General"}
-          initialItem={modal.kind === "agentChat" ? modal.item : undefined}
-          initialChannel={modal.kind === "channels" ? modal : undefined}
-          items={company ? companySessions : generalSessions}
-          onUsage={item => setUsageSelection({companyId:company?.id,threadId:item.id,threadName:item.name})}
-          companyChannels={company && data ? {company,names,threads:data.threads,onSent:refresh,onReplay:play} : undefined}
-          onClose={close} onOpen={item => {
-            if (company && item.runId && item.agentId && (!item.hasTranscript || item.state === "waiting")) {
-              onRun(item.runId, item.agentId);
-            } else {
-              open(conversationKey(item));
-            }
-          }}/>}
-      {modal?.kind === "newChat" && <NewChat close={close} projectId={project?.id} initialProject={company?.repo ?? (!project ? projectDir || undefined : undefined)}
-        room={company && modal.department ? { companyId:company.id, departmentId:modal.department.id, name:modal.department.name } : undefined}
-        onStarted={receipt => {
-          close();
-          if (company && !modal.department) choose(commonCompanyId);
-          else if (common && project && receipt.projectId !== project.id) setProject(undefined);
-          if (outside) zoom(false);
-          setStarted(receipt);
-        }}/>}
-      {started && !modal && !chat && <aside className="office-arrival" role="status">
-        <button type="button" disabled={!arrival} onClick={() => { if (arrival) open(conversationKey(arrival)); setStarted(undefined); }}>
-          <SquarePen size={15}/>{arrival ? "Open chat · " + arrival.name : "Starting conversation…"}
-        </button>
-        <button type="button" aria-label="Dismiss" onClick={() => setStarted(undefined)}><X size={14}/></button>
-      </aside>}
-      {focused && <ActivityDetail key={focused.agentId ?? focused.id} item={focused} onClose={() => open(undefined)}
-        onRun={focused.runId && focused.agentId ? () => onRun(focused.runId!,focused.agentId!) : undefined}/>}
+      {conversations}
+      {startConversation}
+      {arrivalPrompt}
+      {conversationDetail}
       {modal?.kind==="edit" && catalog.data && <CompanyEditor initial={modal.draft} title={modal.title} startAt={modal.startAt} catalog={catalog.data} onSaved={saved} onClose={close}/>}
-      {usageSelection && <OfficeUsage selection={usageSelection} sessions={activity.data?.items} onClose={() => setUsageSelection(undefined)}/>}
+      {usage}
     </div>
+    </>}
   </main>;
 }

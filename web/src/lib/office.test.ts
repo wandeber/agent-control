@@ -1,6 +1,15 @@
 import { expect, it } from "vitest";
 import type { ActivityItem } from "./activity";
-import { commonOffice, departmentSignal } from "./office";
+import { commonOffice, departmentSignal, projectDirectory, projectFolderName } from "./office";
+
+it("keeps the absolute project path for chat and displays only its last folder", () => {
+  for (const path of ["C:\\Work\\My Game\\", "D:/Work/My Game", "\\\\studio\\art\\My Game", "/work/My Game"]) {
+    expect(projectDirectory(path)).toBe(path);
+    expect(projectFolderName(path)).toBe("My Game");
+  }
+  expect(projectDirectory("C:relative")).toBe("");
+  expect(projectDirectory("work/game")).toBe("");
+});
 
 const session: ActivityItem = {
   id: "art", name: "Painter", project: "Game", source: "codex", state: "working", updatedAt: 1,

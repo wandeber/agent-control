@@ -276,7 +276,6 @@ button.router:hover .routerSignal, :global(html[data-keyboard]) button.router:fo
   left:calc(-.53 * var(--character-size));
 }
 .scene[data-theme="audio"] .byDoor { left:calc(-.47 * var(--character-size)); }
-.onSofa .breakCharacter::before { display:none; }
 
 .spot {
   position: relative;
@@ -509,18 +508,6 @@ button.router:hover .routerSignal, :global(html[data-keyboard]) button.router:fo
   height: var(--character-size);
   place-items: end center;
   isolation: isolate;
-}
-
-.breakCharacter::before {
-  position: absolute;
-  z-index: -1;
-  right: 3px;
-  bottom: 3px;
-  left: 3px;
-  height: 6px;
-  border-radius: 2px;
-  background: #46354677;
-  content: "";
 }
 
 .breakArea .nameplate { padding-inline: 3px; }

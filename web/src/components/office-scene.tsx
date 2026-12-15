@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { sourceNames, stateNames, type ActivityDelivery } from "@/lib/activity";
+import { projectDirectory } from "@/lib/office";
 import { Furnishings } from "./office-furnishings";
 import { AgentCharacter } from "./agent-character";
 import { OfficeDoor } from "./office-door";
@@ -256,11 +257,12 @@ function LeadMark() {
 function Nameplate({ member, stateLabel }: { member: SceneMember; stateLabel?: string }) {
   const model = member.model?.replace(/^[^/]+\//, "");
   const caption = model || (member.session && sourceNames[member.session.source]);
+  const folder = member.name === member.session?.project || projectDirectory(member.name) || member.name.startsWith("~/");
   return (
     <span className={styles.nameplate} data-speaking={member.signal?.kind}>
       <span className={styles.name}>
         {member.lead && <LeadMark />}
-        <span className={styles.memberName}>{member.name}</span>
+        <span className={folder ? "truncate-start" : styles.memberName}>{member.name}</span>
         {member.lead && <span className="sr-only">Team lead</span>}
       </span>
       {stateLabel && caption && <span className={styles.source}>{caption}</span>}

@@ -58,8 +58,8 @@ function NightWindow({ lit }: { lit: boolean }) {
   </svg>;
 }
 
-export function DepartmentWindow({ id, name, signal, onEnter }: {
-  id: string; name: string; signal: DepartmentSignal; onEnter: (id: string) => void;
+export function DepartmentWindow({ id, name, project, signal, onEnter }: {
+  id: string; name: string; project?: boolean; signal: DepartmentSignal; onEnter: (id: string) => void;
 }) {
   const { working, waiting, caption, status } = signal;
   const alert = waiting ? "?" : status === "failed" ? "!" : status === "unknown" ? "×" : status === "queued" ? "…" : "";
@@ -71,7 +71,7 @@ export function DepartmentWindow({ id, name, signal, onEnter }: {
       <NightWindow lit={working > 0}/>
       {alert && <span className={styles.flag} aria-hidden="true">{alert}</span>}
     </span>
-    <span className={styles.plaque}>{name}</span>
+    <span className={project ? styles.plaque + " truncate-start" : styles.plaque}>{name}</span>
   </button>;
 }
 
@@ -144,13 +144,13 @@ function SignFrontage({ children }: { children: ReactNode }) {
 }
 
 export function OfficeFloor({ sign, floor, children }: { sign: ReactNode; floor?: Ref<HTMLDivElement>; children: ReactNode }) {
-  return <>
+  return <div className={styles.interior}>
     <Rooftop/>
+    <SignFrontage>{sign}</SignFrontage>
     <div className="office-floor" ref={floor}>
-      <SignFrontage>{sign}</SignFrontage>
       {children}
     </div>
-  </>;
+  </div>;
 }
 
 export function Facade({ name, count, sign, children }: { name: string; count: number; sign: ReactNode; children: ReactNode }) {

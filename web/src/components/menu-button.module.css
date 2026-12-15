@@ -1,0 +1,16 @@
+@media (prefers-reduced-motion: no-preference) {
+  .panel {
+    transform-origin: var(--menu-origin, top left);
+    transition: opacity 140ms ease-out, transform 180ms cubic-bezier(.22, .8, .25, 1);
+  }
+
+  @starting-style {
+    .panel { opacity: 0; transform: translateY(var(--menu-offset, -6px)) scale(.98); }
+  }
+
+  .panel[inert] {
+    opacity: 0;
+    transform: translateY(var(--menu-offset, -6px)) scale(.98);
+    transition-duration: 100ms;
+  }
+}

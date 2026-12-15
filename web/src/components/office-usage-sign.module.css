@@ -3,7 +3,7 @@
   --frame-front: #384058;
   position: relative;
   isolation: isolate;
-  width: min(100% - 34px, 342px);
+  width: min(100% - 8px, 154px);
   margin: 0 auto;
   padding-block: 9px 10px;
 }
@@ -27,11 +27,10 @@
 .billboard {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(52px, .7fr) minmax(0, 3.2fr) 12px;
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   width: 100%;
   min-width: 0;
-  min-height: 94px;
   padding: 3px;
   border: 2px solid #201b31;
   background: var(--frame-front);
@@ -66,7 +65,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  min-height: 41px;
+  gap: 3px;
   padding: 5px 2px;
   background:
     repeating-linear-gradient(0deg,#340f3040 0 1px, transparent 1px 3px),
@@ -76,13 +76,13 @@
   color: #fff0cb;
   text-shadow: 0 0 5px #ff8cae, 0 1px #67385d;
 }
-.brand > span { font-size: clamp(13px, 4vw, 18px); font-weight: 850; line-height: 1; letter-spacing: -.08em; white-space: nowrap; }
+.brand > span { font-size: 20px; font-weight: 850; line-height: 1; letter-spacing: -.025em; white-space: nowrap; }
 .brand > strong { font: 800 9px/1 ui-monospace, monospace; letter-spacing: .13em; text-transform: uppercase; }
 .display {
   display: grid;
   min-width: 0;
-  padding: 5px 7px 4px 9px;
-  border-block: 1px solid #378a81;
+  padding: 5px 7px;
+  border-inline: 1px solid #378a81;
   background-color: #142a38;
   background-image: radial-gradient(circle at 1px 1px,#64d6b522 .65px,transparent .85px), linear-gradient(#25314790,#131e36);
   background-size: 4px 4px, 100% 100%;
@@ -90,27 +90,27 @@
 }
 .account {
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px 9px;
-  padding-bottom: 4px;
+  display: grid;
+  gap: 4px;
+  padding: 1px 0 6px;
   border-bottom: 1px solid #65ad9b58;
 }
 .quota {
   color: #a7ffcf;
-  font: 800 clamp(16px, 5.2vw, 24px)/1.12 ui-monospace, monospace;
+  font: 800 min(30px, 18cqw)/1.12 ui-monospace, monospace;
   letter-spacing: -.065em;
   white-space: nowrap;
   text-shadow: 0 0 9px #74edc058, 0 2px #13273f;
 }
 .window { min-width: 0; color: #d3ecdf; font-size: 10px; font-weight: 750; line-height: 1.12; }
-.mount .window time { display: block; color: #aec8d4; font-size: 9px; font-weight: 550; margin-top: 2px; }
+.mount .window time { display: block; text-wrap: balance; color: #aec8d4; font-size: 9px; font-weight: 550; margin-top: 2px; }
 .caption {
   min-width: 0;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 5px 3px;
   margin-top: 4px;
   font-size: 10px;
   color: #c1e8db;
@@ -121,61 +121,36 @@
 .counts {
   min-width: 0;
   display: grid;
-  grid-template-columns: .9fr .9fr 1.2fr;
-  align-items: start;
-  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
   margin-top: 3px;
   color: #a6c4cf;
   font: 650 9px/1.2 ui-monospace, monospace;
   text-transform: uppercase;
 }
-.counts > span { min-width: 0; }
-.counts strong { display: block; color: #fcdfab; text-transform: none; white-space: nowrap; }
-.action { display: grid; place-items: center; color: #ffd58a; background: #593849; border: 1px solid #c17a68; }
-.action svg { margin-inline: -2px; }
+.counts > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+  gap: 3px;
+  border-bottom: 1px solid #64ad9b30;
+  padding-bottom: 2px;
+}
+.counts strong { min-width: 0; color: #fcdfab; text-transform: none; overflow-wrap: anywhere; }
+.action { min-height: 15px; display: grid; place-items: center; color: #ffd58a; background: #593849; border: 1px solid #c17a68; }
+.action svg { height: 12px; margin-inline: -2px; }
 .billboard:is(:hover, :focus-visible) .action { color: #3a2838; background: #ffd79a; }
 .billboard:hover .brand { background-color: #945071; }
 :global(html[data-keyboard]) .billboard:focus-visible { outline: 2px solid #fdf2b5; outline-offset: 6px; }
 
-@media (max-width: 360px) {
-  .mount { width: calc(100% - 24px); }
-  .billboard { grid-template-columns: minmax(45px, .65fr) minmax(0, 3.2fr) 10px; }
-  .display { padding-inline: 5px; }
-  .counts { gap: 3px; }
-}
-
-@container office-billboard (max-width: 180px) {
-  .mount { width: min(100% - 8px, 154px); }
-  .billboard { grid-template-columns: minmax(0, 1fr); }
-  .brand { min-height: 41px; gap: 3px; }
-  .brand > span { font-size: 20px; letter-spacing: -.025em; }
-  .display { padding: 5px 7px; border-block-width: 0; border-inline: 1px solid #378a81; }
-  .account { display: grid; gap: 4px; padding: 1px 0 6px; }
-  .window time { text-wrap: balance; }
-  .quota { font-size: min(30px, 18cqw); }
-  .caption { flex-wrap: wrap; column-gap: 3px; }
-  .counts { grid-template-columns: minmax(0, 1fr); gap: 3px; }
-  .counts > span {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 3px;
-    border-bottom: 1px solid #64ad9b30;
-    padding-bottom: 2px;
-  }
-  .counts strong { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-  .action { min-height: 15px; }
-  .action svg { height: 12px; }
-}
-
-@container office-billboard (max-width: 150px) {
-  .mount { width: 100%; }
-  .mount::before, .mount::after { width: 10px; }
-  .brand > span { font-size: min(18px, 18cqw); }
-  .display { padding-inline: 3px; text-align: center; }
-  .window, .mount .window time { overflow-wrap: anywhere; line-height: 1.25; }
-  .caption, .counts > span { flex-direction: column; align-items: center; gap: 1px; }
-  .caption strong { max-width: 100%; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .counts strong { max-width: 100%; font-size: min(10px, 10.5cqw); }
+@media (width < 820px) {
+  .mount { width: 100%; padding-block: 4px 32px; }
+  .mount::before, .mount::after { width: 9px; bottom: 4px; }
+  .billboard { grid-template-columns: minmax(0, 1fr) 15px; min-height: 44px; }
+  .brand { min-height: 0; padding-block: 3px; }
+  .brand > span { font-size: 15px; }
+  .display { display: none; }
+  .action svg { height: 16px; }
 }

@@ -1,0 +1,151 @@
+.rail {
+  grid-area: 3 / 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: linear-gradient(160deg, #242535, #1a1b29 68%);
+  border-inline-end: 1px solid #3c3b4d;
+  color: #cecddd;
+  font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  user-select: none;
+}
+
+.titlebar {
+  grid-area: 1 / 1 / 3 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline-start: var(--desktop-toggle-start);
+  background: #242535;
+  color: #e8e7f2;
+  font: 600 14px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  user-select: none;
+}
+.titlebar[data-collapsed="true"] {
+  background: #1b1b2e;
+}
+:global([data-screen="office"]) .titlebar[data-collapsed="true"] {
+  box-shadow: inset 0 -2px #6b536b, 0 3px #211d3588;
+}
+.titlebar button {
+  /* The office toolbar shares this grid row when the rail is narrow. */
+  z-index: 1;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--desktop-toggle-size);
+  height: 32px;
+  border-radius: 6px;
+  color: #bcbdd0;
+}
+.titlebar button:hover { color: #fff; background: #393a50; }
+
+.rail nav {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 3px;
+  padding: 16px 8px 8px;
+  overflow: auto;
+}
+.rail hr { border: 0; height: 12px; margin: 0; }
+
+.rail nav button, .connection > button {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 16px 1fr auto;
+  column-gap: 8px;
+  overflow: hidden;
+  min-height: 33px;
+  padding: 0 8px;
+  border-radius: 6px;
+  text-align: start;
+  white-space: nowrap;
+}
+.rail[data-collapsed="true"] nav button, .rail[data-collapsed="true"] .connection > button {
+  padding-inline-start: 11px;
+  min-height: 36px;
+}
+
+.rail button:hover, .connection > button[aria-expanded="true"] { color: #fff; background: #333449; }
+.rail nav button[aria-current="page"] { color: #e6fff6; background: #354c50; font-weight: 625; }
+.rail nav button[aria-current="page"] svg { color: #a0efcf; }
+.titlebar button:focus-visible, .rail button:focus-visible { outline: 2px solid #96e5c7; outline-offset: -2px; }
+.rail kbd { color: #a09eb6; font: 10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+.rail nav button[aria-current="page"] kbd { color: #b7d2ca; }
+
+.footer {
+  margin-top: auto;
+  padding: 8px 8px 16px;
+  --signal: #89d9be;
+}
+.footer[data-state="connecting"] { --signal: #f0c77e; }
+.footer[data-state="offline"] { --signal: #ffa298; }
+.connection { position: relative; }
+.connection > button { width: 100%; color: #cccbd9; }
+.connection > button > svg:first-child { justify-self: center; color: var(--signal); }
+.connection > button > svg:last-child { color: #a09eb6; }
+.connection > button[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
+.connectionPanel {
+  --menu-origin: bottom left;
+  --menu-offset: 6px;
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 8px);
+  inset-inline-start: 0;
+  width: 222px;
+  padding: 6px;
+  border: 1px solid #48485c;
+  border-radius: 13px;
+  background: #272838;
+  color: #edecf5;
+  box-shadow: 0 8px 24px #090a184d;
+}
+.identity {
+  display: grid;
+  grid-template-columns: 30px 1fr auto;
+  gap: 2px 9px;
+  align-items: center;
+  padding: 8px 9px 12px;
+}
+.identity::before {
+  content: "";
+  grid-row: span 2;
+  height: 30px;
+  background: url("/agent-control.svg") center / contain no-repeat;
+}
+.identity small { color: #b4b2c8; font-size: 11px; }
+.identity span { grid-column: 2 / -1; color: var(--signal); font-size: 12px; }
+.connectionPanel button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+}
+
+.rail[data-collapsed="true"] nav :is(span, kbd),
+.rail[data-collapsed="true"] .connection > button > :not(:first-child),
+.titlebar[data-collapsed="false"] span {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateX(-6px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .titlebar { transition: padding-inline-start var(--desktop-slide), background-color var(--desktop-slide), box-shadow var(--desktop-slide); }
+  .rail nav button, .connection > button { transition: padding-inline-start var(--desktop-slide), min-height var(--desktop-slide); }
+  .footer[data-state="connecting"] .connection > button > svg:first-child { animation: connecting 1s linear infinite; }
+  .rail nav :is(span, kbd), .titlebar span, .connection > button > :not(:first-child) {
+    transition: opacity 130ms ease-out 85ms, transform 150ms ease-out 85ms, visibility 0s 85ms, rotate 180ms ease-out;
+  }
+  .rail[data-collapsed="true"] nav :is(span, kbd),
+  .rail[data-collapsed="true"] .connection > button > :not(:first-child),
+  .titlebar[data-collapsed="false"] span {
+    transition: opacity 75ms ease-out, transform 85ms ease-out, visibility 0s 85ms;
+  }
+}
+
+@keyframes connecting { to { rotate: 360deg; } }

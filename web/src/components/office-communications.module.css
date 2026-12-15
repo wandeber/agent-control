@@ -889,3 +889,56 @@
   max-width: 36ch;
   color: var(--chat-soft);
 }
+
+.dialog.inline {
+  position: relative;
+  inset: auto;
+  display: grid;
+  grid-template-columns: minmax(190px, 24%) minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.dialog.inline[data-detached="true"] { grid-template-columns: minmax(0, 1fr); }
+
+.inline .sidebar {
+  --sidebar-ink: #e8e7f2;
+  --sidebar-soft: #bab7ce;
+  --sidebar-line: #45445a;
+  --chat-focus: #abdfcf;
+  background: linear-gradient(160deg, #303045, #252536 67%, #222234);
+  border-inline-end: 1px solid #444156;
+}
+
+.inline .workspace { min-height: 60px; padding: 10px 14px; }
+.inline .workspaceMark { color: #b6efda; background: #355155; }
+.inline .channelHeader { min-height: 60px; padding-block: 9px; }
+.inline .channelTitle h2 { font-size: 17px; }
+.inline .channelLink[aria-current="true"] { color: #edfff8; background: #3a5557; }
+.inline .channelLink[aria-current="true"] :is(small, svg) { color: #cdf3e9; }
+.inline .sessionLink[aria-current="true"] .sessionSignal { background: #9de5c3; }
+.inline .sessionLink[aria-current="true"] .sessionSignal[data-state="waiting"] { background: #ffc687; }
+.inline .sessionLink[aria-current="true"] .sessionSignal[data-state="queued"] { background: #cbc0f6; }
+
+.composeChat {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  margin-inline-start: auto;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--sidebar-soft);
+}
+
+.composeChat:hover { background: #ffffff20; color: #fff; }
+
+@media (max-width: 700px) {
+  .dialog.inline[data-browsing="false"]:not([data-detached="true"]),
+  .dialog.inline[data-browsing="true"]:not([data-detached="true"]) { grid-template-columns: minmax(0, 1fr); }
+}

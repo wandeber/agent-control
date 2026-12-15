@@ -3,6 +3,22 @@ import { agentDefinitionHttp } from "./api";
 import { activityTree, isCurrent, type ActivityBranch, type ActivityItem, type ActivityState } from "./activity";
 
 export type { Assignment, Company, Department, OfficePost, OfficeSession, Seat };
+
+// Keep the full native path for the service, which validates the folder on disk.
+export function projectDirectory(value: string) {
+  const path = value.trim();
+  return /^(?:\/|[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(path) ? path : "";
+}
+
+export function projectFolderName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+export function projectFolderExample() {
+  return typeof window !== "undefined" && window.__AGENT_CONTROL_PLATFORM__ === "windows"
+    ? "C:\\Projects\\my-app" : "/Users/me/projects/my-app";
+}
+
 export type ThreadSummary = Omit<OfficePost,"text">;
 export type Channel = Pick<OfficePost,"from"|"to"|"definitionId"|"recipientId">;
 export type CompanyDraft = Omit<Company,"id"|"revision"> & {id?:string; revision?:number};

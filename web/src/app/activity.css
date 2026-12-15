@@ -1,4 +1,4 @@
-.agent-control-app:is([data-screen="activity"],[data-screen="office"]) {
+.agent-control-app:is([data-screen="activity"],[data-screen="office"],[data-screen="conversations"],[data-screen="usage"]) {
   --surface: light-dark(#fff, #222629);
   --paper: light-dark(#f5f7f9, #191c1f);
   --border: light-dark(#dce2e7, #383e43);
@@ -11,7 +11,7 @@
   background: var(--paper);
   color: var(--text);
 }
-.agent-control-app:is([data-screen="activity"],[data-screen="office"]) .screen-navigation {
+.agent-control-app:is([data-screen="activity"],[data-screen="office"],[data-screen="usage"]) .screen-navigation {
   min-height: 53px;
   padding-inline: clamp(16px, 3vw, 48px);
   background: var(--surface);
@@ -19,6 +19,7 @@
 }
 .activity-brand { display: flex; align-items: center; gap: 9px; font-size: 15px; letter-spacing: -.45px; font-weight: 650; color: var(--text); }
 .activity-brand svg { color: var(--green); stroke-width: 2.5; }
+.agent-control-app .usage-navigation .screen-connection { position: static; margin-inline-start: auto; }
 .activity-shell {
   overflow: auto;
   scrollbar-gutter: stable;

@@ -364,6 +364,12 @@ console can show the run tree.
 
 ## Codex Console, Local API, And WebSocket
 
+The [desktop app for macOS and Windows x64](desktop/README.md) provides a
+Tauri 2 workspace with native menus, a status icon, keyboard navigation and
+separate chat windows. Download the [latest DMG or Windows installer](https://github.com/wandeber/agent-control/releases/latest).
+Windows support is in preview.
+It can run alongside the browser console against the same local state.
+
 Agent Control includes a native Codex MCP App console, a local web console, and
 an API/WebSocket server for tools that need live controller state without going
 through MCP. The console source is a Next.js app, but normal plugin installs run
@@ -550,10 +556,11 @@ at the cursor. Cancel discards the recording. Only sending the message
 submits the text to the agent. Recordings are limited to five minutes and
 16 MiB. Both modes use FFmpeg 6.1 or later for decoding.
 
-**Built in** uses Qwen3-ASR-0.6B on Apple silicon. Install `uv` and FFmpeg.
-The packaged MLX worker downloads pinned dependencies and model weights
-(1.88 GB for the weights) on first use into the Agent Control home under
-`dictation/`. The server shares a worker across chats and unloads it after
+**Built in** requires `uv` and FFmpeg. Apple silicon runs Qwen3-ASR-0.6B
+with MLX (1.88 GB of weights). Windows x64 runs multilingual Whisper Base
+on the CPU (about 145 MB of weights) and requires the Visual C++ x64
+Redistributable. The packaged worker downloads pinned dependencies and
+model weights on first use. The server shares a worker across chats and unloads it after
 two idle minutes. Cached inference needs no separate transcription server.
 
 To reuse an existing model, choose **Dictation settings** next to the
@@ -575,7 +582,7 @@ Separate invocations of the same agent definition can still appear in General.
 The room shows all ongoing work, including queued sessions, requests for
 input and the parents of active subagents. A finished session stays at its
 desk for six seconds and can be seen at the coffee machine until ten minutes
-after its last update. Select **Sessions** or the room sign to search the
+after its last update. Select **Company → Sessions and history** or the room sign to search the
 last seven days, expand a team or load the full history. Opening the room
 does not launch workers, create a company or resume a conversation.
 
@@ -586,15 +593,16 @@ working directory. If two folders share a name, their labels include the
 parent folder. The selected folder stays the same when you load older history.
 Project companies use the full folder path for assignments.
 
-To keep a reusable team, choose **New company**, select an existing project
+To keep a reusable team, choose **New company** in the company menu, select an existing project
 folder, and name its departments. Give each team
 a goal and choose its lead, marked with a crown. Use saved agents or create
 a reusable definition directly in the editor. **Duplicate** copies the
 organization to another project with independent assignments, sessions and
 channels. Both projects refer to the same saved definitions and artwork.
-Select the company name to switch projects, manage the team, add a department
-or see the assignment history. The menu at the top left opens the other
-Agent Control screens.
+Select the company icon to switch projects, manage the team, add a department
+or see the assignment history. Hover over the icon for the company name.
+Use the magnifying glass to switch between the building and offices, or the
+pencil to start a chat. The menu at the top left opens the other Agent Control screens.
 
 Select **Building** or press **−** to see a window for each department.
 Warm light means that at least one member or subagent is working. A **?**
@@ -750,12 +758,13 @@ destination is ambiguous, choose an ID from the returned candidates. Use the
 company ID `company` for General. Building and company conversations use the
 selected workspace when company is omitted.
 
-`reload_agent_control_console` takes no arguments. It fetches the currently
+`reload_agent_control_console` fetches the currently
 served page and restores the current screen and Office selection when available.
-If several eligible browser tabs are open, focus the desired tab before issuing
-the command. `applied` means the visible tab confirmed the change. A `queued`
-command can still be applied before it expires. Both tools use private local IPC
-on macOS and Linux and require an updated, connected browser console. The
+Both tools accept an optional `console` selector of `desktop` or `browser`.
+If several eligible consoles are open, focus the desired one before issuing
+the command. `applied` means the visible console confirmed the change. A
+`queued` command can still be applied before it expires. Both tools use
+private local IPC on macOS, Linux and Windows and require a connected console. The
 [Agent Office helper](skills/agent-office/SKILL.md) can invoke these tools from a
 fresh local MCP client while a host still has an older tool list.
 

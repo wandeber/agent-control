@@ -1,0 +1,106 @@
+.agent-control-app[data-desktop="main"] {
+  display: grid;
+  --desktop-rail-width: 174px;
+  --desktop-title-height: 52px;
+  --desktop-toggle-start: 104px;
+  --desktop-toggle-size: 32px;
+  --desktop-slide: 250ms cubic-bezier(.33, .05, .22, 1);
+  grid-template-columns: var(--desktop-rail-width) minmax(0, 1fr);
+  /* The first two tracks share the title bar. The office always fills both,
+     other views yield the top of the window as the sidebar folds away. */
+  grid-template-rows: 0px var(--desktop-title-height) minmax(0, 1fr);
+  background: #191b29;
+}
+
+.agent-control-app[data-desktop="main"][data-platform="windows"] {
+  --desktop-rail-width: 196px;
+  --desktop-toggle-start: 11px;
+}
+
+.agent-control-app[data-desktop="main"] .agent-control-screen { grid-area: 2 / 2 / -1 / -1; }
+.agent-control-app[data-desktop="main"][data-screen="office"] .agent-control-screen { grid-row-start: 1; }
+.agent-control-app[data-desktop="main"]:has(> aside[data-collapsed="true"]) {
+  --desktop-rail-width: 55px;
+  grid-template-rows: var(--desktop-title-height) 0px minmax(0, 1fr);
+}
+.agent-control-app[data-desktop="main"][data-platform="windows"]:has(> aside[data-collapsed="true"]) {
+  --desktop-toggle-start: calc(var(--desktop-rail-width) + 11px);
+}
+
+.agent-control-app[data-desktop] .agent-control-screen {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.agent-control-app[data-desktop="main"] .settings-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.agent-control-app[data-desktop="main"] .settings-sidebar { display: none; }
+.agent-control-app[data-desktop] .office-shell[data-conversations="true"] { overflow: hidden; }
+/* Reveal the skyline behind the rail without rescaling its pixel art on every frame. */
+.agent-control-app[data-desktop="main"] .office-city { clip-path: inset(0 0 0 var(--desktop-rail-width)); }
+.agent-control-app[data-desktop="main"] .office-hud {
+  min-height: var(--desktop-title-height);
+  padding-block: 7px 5px;
+}
+.agent-control-app[data-desktop="main"]:has(> aside[data-collapsed="true"]) .office-hud {
+  padding-inline-start: calc(var(--desktop-toggle-start) + var(--desktop-toggle-size) + 9px - var(--desktop-rail-width));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-control-app[data-desktop="main"] {
+    transition: grid-template-columns var(--desktop-slide), grid-template-rows var(--desktop-slide);
+  }
+  .agent-control-app[data-desktop="main"] .office-city {
+    transition: clip-path var(--desktop-slide);
+  }
+  .agent-control-app[data-desktop="main"] .office-hud {
+    transition: padding-inline-start var(--desktop-slide);
+  }
+}
+
+.desktop-conversations-view {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  background: #221e2a;
+}
+
+.desktop-conversations-status {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 20px;
+  color: #e5dfed;
+  text-align: center;
+}
+
+.desktop-conversations-status button {
+  padding: 6px 12px;
+  border: 1px solid #66566d;
+  border-radius: 6px;
+}
+
+.desktop-conversations-status button:hover { background: #3c3145; }
+
+@media (max-width: 1040px) {
+  .agent-control-app[data-desktop="main"] .office-hud-tools > button > span { display: none; }
+  .agent-control-app[data-desktop="main"] .office-hud-tools > button { padding-inline: 8px; }
+}
+
+.desktop-workspace-picker {
+  margin: 0 14px 10px;
+  min-height: 28px;
+  min-width: 0;
+  padding-inline: 8px;
+  border: 1px solid #494b63;
+  border-radius: 6px;
+  color: #e8e7f2;
+  background: #323447;
+  color-scheme: dark;
+  font-size: 12px;
+}

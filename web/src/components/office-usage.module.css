@@ -2,6 +2,42 @@
   width: min(940px, calc(100vw - 24px));
   max-height: min(91dvh, 1050px);
 }
+.screen {
+  overflow: auto;
+  background: var(--surface);
+  font-size: 14px;
+}
+.screen > h1, .screen .content {
+  max-width: 1152px;
+  margin-inline: auto;
+  padding-inline: clamp(14px, 4vw, 56px);
+}
+.screen > h1 {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding-top: 6px;
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -.5px;
+  user-select: none;
+}
+.screen :is(button, select):enabled { cursor: pointer; }
+.screen button:disabled { cursor: default; }
+.screen .period button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--green) 9%, var(--surface));
+  border-color: color-mix(in srgb, var(--green) 42%, var(--surface));
+  color: var(--green);
+}
+.screen .selects label { display: flex; flex-direction: column; gap: 5px; font-weight: 525; }
+.screen .selects select {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 400;
+}
 .content { padding: 18px 22px 24px; }
 .sectionTitle { display: flex; align-items: center; gap: 8px; }
 .sectionTitle svg { color: var(--green); flex: none; }
@@ -32,8 +68,8 @@
 .period button { padding: 4px 9px; min-height: 28px; border: 1px solid transparent; border-radius: 6px; color: var(--subtle); font-weight: 550; font-size: 12px; white-space: nowrap; }
 .period button:hover { color: var(--text); background: var(--raised); }
 .selects { display: flex; flex-wrap: wrap; gap: 8px; }
-.dialog .selects label { flex: 1 1 120px; color: var(--subtle); font-size: 11px; }
-.dialog .selects select { width: 100%; min-width: 90px; max-width: 200px; padding: 5px 7px; color: var(--text); }
+.content .selects label { flex: 1 1 120px; color: var(--subtle); font-size: 11px; }
+.content .selects select { width: 100%; min-width: 90px; max-width: 200px; padding: 5px 7px; color: var(--text); }
 .threadScope { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin: 3px 0 9px; color: var(--subtle); font-size: 12px; padding: 5px 8px; background: var(--paper); border: 1px solid var(--border); border-radius: 8px; width: fit-content; max-width: 100%; }
 .threadScope > span { min-width: 0; overflow-wrap: anywhere; }
 .threadScope strong { color: var(--text); margin-inline-start: 4px; }

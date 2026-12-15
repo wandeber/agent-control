@@ -4,9 +4,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, Box, Check, ChevronDown, Folder, Headphones, LoaderCircle, LockKeyhole, Pi,
   RefreshCw, SquareTerminal, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { optionKey, options, projects, readDictation, saveDictation, send, transcribe,
-  type ChatHarness, type ChatLocation, type ChatReceipt, type ChatTarget, type Dictation } from "@/lib/chat";
+import { dictationCapability, optionKey, options, projects, readDictation, saveDictation, send, transcribe,
+  type ChatHarness, type ChatLocation, type ChatReceipt, type ChatTarget, type Dictation, type LocalDictationModel } from "@/lib/chat";
 import { ChatComposer } from "./chat-composer";
+import { projectDirectory, projectFolderExample, projectFolderName } from "@/lib/office";
 import styles from "./conversation.module.css";
 
 function Sheet({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
@@ -28,8 +29,18 @@ function Sheet({ title, children, close }: { title: string; children: ReactNode;
   </dialog>;
 }
 
-function DictationSettings({ current, onSave, close }: {
-  current: Dictation; onSave: (next: Dictation) => void; close: () => void;
+const localModelNames: Record<LocalDictationModel, string> = {
+  "qwen3-asr": "Qwen3-ASR · 0.6B",
+  "whisper-base": "Whisper Base · CPU",
+};
+
+const localModelSetup: Record<LocalDictationModel, string> = {
+  "qwen3-asr": "Runs on Apple silicon. The first use downloads the model once (1.88 GB) and may take a few minutes.",
+  "whisper-base": "Runs on Windows x64 using the CPU. The first use downloads the multilingual model once (about 145 MB). Requires the Microsoft Visual C++ Redistributable (x64).",
+};
+
+function DictationSettings({ current, localModel, onSave, close }: {
+  current: Dictation; localModel?: LocalDictationModel | null; onSave: (next: Dictation) => void; close: () => void;
 }) {
   const [external, choose] = useState(current.mode === "external");
   const [endpoint, setEndpoint] = useState(current.mode === "external" ? current.endpoint : "http://localhost:43556/v1/audio/transcriptions");
@@ -43,20 +54,20 @@ function DictationSettings({ current, onSave, close }: {
       catch (error) { setError(error instanceof Error ? error.message : "Could not save your preference."); }
     }}>
       <div className={styles.choices}>
-        <button type="button" aria-pressed={!external} onClick={() => choose(false)}><AudioLines size={17}/>Built in</button>
+        <button type="button" aria-pressed={!external} disabled={localModel === null} onClick={() => choose(false)}><AudioLines size={17}/>Built in</button>
         <button type="button" aria-pressed={external} onClick={() => choose(true)}><Headphones size={17}/>Shared server</button>
       </div>
       {external ? <>
         <p>Send recordings to an OpenAI-compatible transcription server on this computer. Agent Control will skip loading its own model.</p>
         <label>Endpoint<input type="url" required value={endpoint} onChange={event => setEndpoint(event.target.value)} /></label>
         <label>Transcription model<input required maxLength={200} value={model} onChange={event => setModel(event.target.value)} /></label>
-      </> : <>
-        <strong>Qwen3-ASR · 0.6B</strong>
-        <p>Transcribe on this Mac with Apple silicon. The first use downloads the model once (1.88 GB) and may take a few minutes. The model stays in memory for two minutes after use.</p>
-        <p>Requires uv and FFmpeg 6.1 or later. Each recording can last up to five minutes.</p>
+      </> : localModel === null ? <p>Set up a shared server to use dictation on this host.</p> : <>
+        <strong>{localModel ? localModelNames[localModel] : "Built-in dictation"}</strong>
+        <p>{localModel ? localModelSetup[localModel] : "Transcribes on the Agent Control host. The first use may download the model."} The model stays in memory for two minutes after use.</p>
+        <p>Requires uv and FFmpeg 6.1 or later on the Agent Control host. Each recording can last up to five minutes.</p>
       </>}
       {error && <span role="alert">{error}</span>}
-      <button className={styles.save} type="submit"><Check size={16}/>Save for all chats</button>
+      <button className={styles.save} type="submit" disabled={!external && localModel === null}><Check size={16}/>Save for all chats</button>
     </form>
   </Sheet>;
 }
@@ -78,12 +89,19 @@ function Compose({ target, draftKey, onSent, autoFocus, onSending }: {
     retry: false, networkMode: "always", staleTime: 10_000, gcTime: 60_000,
     refetchInterval: query => !isNew && query.state.data?.reason ? 12_000 : false
   });
+  const { data: dictation } = useQuery({
+    queryKey: ["chat-dictation-capability"], queryFn: ({ signal }) => dictationCapability(signal),
+    retry: false, networkMode: "always", staleTime: 60_000,
+  });
   const selected = choice?.key === key ? choice : data;
   const model = data?.models.find(m => m.id === selected?.model);
   const effort = model?.efforts?.includes(selected?.effort ?? "") ? selected?.effort : model?.defaultEffort;
   const reason = error?.message || data?.reason;
   const needsModel = !!data?.models.length && !model && (isNew || !("id" in target && target.id.startsWith("codex:")));
-  const voiceLabel = voice.mode === "external" ? voice.model + " · shared" : "Qwen3-ASR · built in";
+  const localModel = dictation?.localModel;
+  const dictationUnavailable = voice.mode === "local" && localModel === null;
+  const voiceLabel = voice.mode === "external" ? voice.model + " · shared"
+    : localModel ? localModelNames[localModel] : dictationUnavailable ? "Built-in unavailable" : "Built in";
   useEffect(() => {
     if (!status) return;
     const timeout = setTimeout(() => setStatus(""), 3800);
@@ -103,7 +121,7 @@ function Compose({ target, draftKey, onSent, autoFocus, onSending }: {
       </span> : undefined)}
       canSubmit={!!data && !reason && !needsModel}
       onModel={model => setChoice({ key, model })} onEffort={effort => setChoice({ key, model: model?.id, effort })}
-      onDictationSettings={() => configure(true)} dictationLabel={voiceLabel}
+      onDictationSettings={() => configure(true)} dictationLabel={voiceLabel} dictationUnavailable={dictationUnavailable}
       transcribe={(audio, signal) => transcribe(audio, signal, voice)}
       onSend={async text => {
         onSending?.(true);
@@ -119,7 +137,7 @@ function Compose({ target, draftKey, onSent, autoFocus, onSending }: {
           }
         } finally { onSending?.(false); }
       }}/>
-    {settings && <DictationSettings current={voice} onSave={setVoice} close={() => configure(false)}/>}
+    {settings && <DictationSettings current={voice} localModel={localModel} onSave={setVoice} close={() => configure(false)}/>}
   </>;
 }
 
@@ -157,7 +175,7 @@ export function NewChat({ initialProject, projectId, close, onStarted, room }: {
     const timer = setTimeout(() => lookup(custom.trim()), 450);
     return () => clearTimeout(timer);
   }, [custom]);
-  const directory = manual ? submitted === custom.trim() && submitted.startsWith("/") ? submitted : "" : current;
+  const directory = manual ? (submitted === custom.trim() ? projectDirectory(submitted) : "") : current;
   const folders = [...new Set([...(preferred ? [preferred] : []), ...(data ?? []).map(p => p.directory)])];
   const location = room && { companyId: room.companyId, departmentId: room.departmentId };
   return <Sheet title={room ? "New chat · " + room.name : "New chat"} close={() => { if (!sending) close(); }}>
@@ -175,7 +193,7 @@ export function NewChat({ initialProject, projectId, close, onStarted, room }: {
               <select aria-label="Project" title={directory} disabled={!!room} value={current} onChange={event => setPath(event.target.value)}>
                 {!current && <option value="">Select a project</option>}
                 {folders.map(folder => <option key={folder} value={folder}>
-                  {(folder.split("/").filter(Boolean).at(-1) || "/") + "  ·  " + folder}
+                  {projectFolderName(folder) + "  ·  " + folder}
                 </option>)}
                 <option value="other">Other folder…</option>
               </select>
@@ -190,7 +208,7 @@ export function NewChat({ initialProject, projectId, close, onStarted, room }: {
             </span>
           </label>}
         </div>
-        {manual && <label>Full folder path<input value={custom} placeholder="/Users/me/projects/my-app"
+        {manual && <label>Full folder path<input value={custom} placeholder={projectFolderExample()}
           onChange={event => setCustom(event.target.value)}/></label>}
         {error && !directory && <span role="alert">{error.message}</span>}
         <label>Agent name <input maxLength={100} value={title} placeholder="Optional · pick a name for me" onChange={e => setTitle(e.target.value)}/></label>

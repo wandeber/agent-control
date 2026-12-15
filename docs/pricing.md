@@ -6,14 +6,14 @@ These are **estimated token costs**, not invoices or ChatGPT subscription charge
 
 ## Office statistics
 
-The illuminated sign hangs beside the building and stays alongside the offices
-as you scroll. On narrow screens the exterior sign moves to the facade and the
-interior sign uses a slim vertical layout. It shows the active Codex account limit
-and the last seven days of observed Codex usage for the viewed company,
-department or project.
-Activate the sign to open the same Codex scope in the detail panel.
+The illuminated sign hangs beside the building and follows the offices as you
+scroll. It shows the active Codex account limit and the last seven days of
+observed Codex usage for the viewed company, department or project. On narrow
+screens a small illuminated sign above the roof keeps the floor clear. Activate
+either sign to open the current Codex scope in the detail panel.
 
-Open **Usage** in the Office toolbar to see **Limits & usage** across clients. The all-sessions
+Open **Usage** in the desktop sidebar or the Office navigation menu in a
+browser to see **Limits & usage** across clients. The all-sessions
 view includes observations outside configured companies. Opening from a company,
 department menu or agent conversation starts at that scope. The period selector
 offers 24 hours, 7 days and 30 days. Filter by company, department or saved agent,

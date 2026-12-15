@@ -1,7 +1,7 @@
-import type { ChatOptions, ChatTarget, ChatReceipt, ChatProject } from "../../../mcp/agent-control/src/activity/chat-types";
+import type { ChatOptions, ChatTarget, ChatReceipt, ChatProject, LocalDictationModel } from "../../../mcp/agent-control/src/activity/chat-types";
 import { agentDefinitionHttp } from "./api";
 
-export type { ChatHarness, ChatLocation, ChatTarget, ChatReceipt, ChatProject } from "../../../mcp/agent-control/src/activity/chat-types";
+export type { ChatHarness, ChatLocation, ChatTarget, ChatReceipt, ChatProject, LocalDictationModel } from "../../../mcp/agent-control/src/activity/chat-types";
 
 const base = "/api/control/chat/";
 export const projects = (signal: AbortSignal) =>
@@ -21,6 +21,9 @@ export function send(target: ChatTarget, text: string, model?: string, effort?: 
 }
 
 export type Dictation = { mode: "local" } | { mode: "external"; endpoint: string; model: string };
+export const dictationCapability = (signal: AbortSignal) =>
+  agentDefinitionHttp<{localModel: LocalDictationModel | null}>(base + "transcribe", { signal, cache: "no-store" });
+
 const preference = "agent-control.dictation.v1";
 
 export function readDictation(): Dictation {

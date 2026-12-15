@@ -1,4 +1,4 @@
-.tower, .signFrontage {
+.tower {
   --masonry:
     repeating-linear-gradient(#d18b7c0d 0 2px, transparent 2px 9px, #3f324650 9px 11px),
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='44'%3E%3Cpath fill='%23794851' d='M0 0h112v44H0z'/%3E%3Cpath fill='%238e5758' d='M2 0h24v10H2zM44 11h25v10H44zM86 22h25v10H86zM15 33h26v10H15z'/%3E%3Cpath fill='%2366404d' d='M86 0h25v10H86zM2 22h25v10H2zM72 33h26v10H72z'/%3E%3Cpath fill='%23432e404f' d='M0 0h2v10H0zM27 0h2v10h-2zM54 0h2v10h-2zM84 0h2v10h-2zM13 11h2v10h-2zM41 11h2v10h-2zM70 11h2v10h-2zM99 11h2v10h-2zM0 22h2v10H0zM27 22h2v10h-2zM54 22h2v10h-2zM84 22h2v10h-2zM13 33h2v10h-2zM41 33h2v10h-2zM70 33h2v10h-2zM99 33h2v10h-2z'/%3E%3C/svg%3E");
@@ -44,81 +44,88 @@
 .street svg:last-child { transform:scaleX(-1); left:calc(50% + (var(--columns) * var(--unit)) / 2 + 19px); right:auto; }
 .lantern { filter:drop-shadow(0 0 7px #ffae5d); }
 .tower :global(.office-roof) { height: clamp(52px, 8dvh, 88px); position:relative; z-index:1; }
-.cornice, .wall, .lobby, .signFrontage {
+.cornice, .wall, .lobby {
   border-inline: 5px solid #252338;
   background: var(--masonry);
   box-shadow: inset 6px 0 #b97969, inset 11px 0 #62404f, inset -6px 0 #513648, inset -11px 0 #664657;
 }
-.signFrontage {
-  position: relative;
-  isolation: isolate;
-  padding: 3px 4px 1px;
-  border-bottom: 4px solid #402b45;
-  background:
-    linear-gradient(#412c4233, transparent 6px, transparent calc(100% - 5px), #9d726b calc(100% - 5px) calc(100% - 3px), #653f53 calc(100% - 3px)),
-    var(--masonry);
+/* The sign and roof share the top of the scene. When a tall sign needs
+   more headroom, only the sky stretches. The floors keep their height. */
+.interior, .tower {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  --sign-offset: calc(clamp(57px, 9vh, 118px) + 10px);
 }
-.signFrontage::before, .signFrontage::after {
-  content: "";
-  position: absolute;
-  z-index: -1;
+.tower {
+  grid-template-rows: 1fr repeat(4, auto);
+  --sign-offset: calc(clamp(52px, 8dvh, 88px) + 40px);
+}
+.interior :global(.office-roof), .tower :global(.office-roof) {
+  grid-area: 1 / 1;
+  align-self: end;
+}
+.signTrack {
+  container: office-billboard / inline-size;
+  z-index: 3;
   pointer-events: none;
-  inset: auto auto 50% 0;
-  width: 100%;
-  height: 6px;
-  background: linear-gradient(#c7877177 0 2px, #50374c 2px 6px);
 }
-.signFrontage::after { bottom: 23%; opacity: .8; }
+.signTrack button { pointer-events: auto; }
+@media (width < 820px) {
+  /* The two posts reach the cornice. The lit panel clears the skyline. */
+  .signTrack {
+    grid-area: 1 / 1;
+    place-self: end center;
+    width: 86px;
+    margin: 8px 8% 0 0;
+  }
+}
 @media (min-width: 820px) {
+  .interior, .tower { grid-template-columns: minmax(0, 1fr) 0; }
   .tower {
     --face-width: min(calc(100% - var(--side-sign) - 16px), max(312px, calc(var(--columns) * var(--unit) + 52px)));
     width: var(--face-width);
     margin-inline: calc((100% - var(--face-width) - var(--side-sign)) / 2) auto;
   }
   .street { width: calc(100vw + var(--side-sign)); }
-  .tower .signTrack {
-    padding-top: calc(clamp(52px, 8dvh, 88px) + 53px);
-    inset-inline-start: calc(100% - 5px);
+  .signTrack {
+    grid-area: 1 / 2 / -1 / 3;
+    display: flex;
+    flex-direction: column;
+    margin: 13px 0 clamp(32px, 5dvh, 56px) 5px;
+    width: var(--side-sign);
   }
-}
-.signTrack {
-  container: office-billboard / inline-size;
-  position: absolute;
-  inset-block: 0 4px;
-  inset-inline-start: calc(100% + 5px);
-  z-index: 3;
-  width: var(--side-sign);
-  padding-top: 16px;
-  pointer-events: none;
-}
-.signTrack button { pointer-events: auto; }
-@media (width < 820px) {
-  .tower .signTrack { position: static; width: auto; padding: 0; }
-}
-@container office-billboard (max-width: 180px) {
+  .tower .signTrack {
+    margin-inline-start: -5px;
+    margin-block-end: calc(16px + clamp(26px, 12dvh - 14px, 64px));
+  }
+  /* Use spare headroom for the normal mounting height, giving it up first. */
+  .signTrack::before { content: ""; flex: 1 1 0; max-height: var(--sign-offset); }
   .signFrontage {
     position: sticky;
     top: 69px;
-    margin-inline-start: min(14px, 10cqw);
-    padding: 0 2px 0 0;
-    border: 0;
-    background: none;
-    box-shadow: none;
+    flex: none;
+    isolation: isolate;
+    margin-inline-start: 14px;
+    padding-inline-end: 2px;
   }
   .signFrontage::before,
   .signFrontage::after {
-    inset-inline-start: max(-19px, -15cqw);
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset-inline-start: -19px;
     width: 34px;
     height: 15px;
-    opacity: 1;
     background:
       linear-gradient(#f6c18d 0 0) 4px 4px / 4px 3px no-repeat,
       linear-gradient(#ad8583 0 0) 4px 10px / 4px 2px no-repeat,
       linear-gradient(0deg,#2c233a 0 3px,#72546b 3px 8px,#332c49 8px 11px,#a77a7e 11px);
     clip-path: polygon(0 0, 10px 0, 14px 3px, 100% 3px, 100% calc(100% - 2px), 13px calc(100% - 2px), 10px 100%, 0 100%);
   }
-  .signFrontage::before { bottom: 73%; }
-  .signFrontage::after { bottom: 25%; }
+  /* Both anchors stay on the facade even when the case overtops it. */
+  .signFrontage::before { bottom: min(73%, calc(var(--level, 160px) + 32px)); }
+  .signFrontage::after { bottom: min(25%, 64px); }
 }
 .cornice {
   display:flex;

@@ -20,6 +20,7 @@ type Props = {
   canSubmit?: boolean;
   onDictationSettings?: () => void;
   dictationLabel?: string;
+  dictationUnavailable?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
   transcribe: (audio: Blob, signal: AbortSignal) => Promise<string>;
@@ -184,7 +185,7 @@ export function ChatComposer(props: Props) {
   return <DraftComposer key={props.draftKey} {...props} />;
 }
 
-function DraftComposer({ draftKey, models, model, onModel, effort, onEffort, onSend, disabled = false, canSubmit = true, dictationLabel, onDictationSettings, autoFocus, placeholder = "Write a message", transcribe, context }: Props) {
+function DraftComposer({ draftKey, models, model, onModel, effort, onEffort, onSend, disabled = false, canSubmit = true, dictationLabel, dictationUnavailable, onDictationSettings, autoFocus, placeholder = "Write a message", transcribe, context }: Props) {
   const { text, sending } = useDraft(draftKey);
   const [sendError, setSendError] = useState("");
   const [picker, setPicker] = useState<PickerKind | null>(null);
@@ -347,7 +348,7 @@ function DraftComposer({ draftKey, models, model, onModel, effort, onEffort, onS
           <SlidersHorizontal size={16} aria-hidden="true"/>
         </button>}
         {!busy && <button type="button" className={styles.mic} title={dictationLabel ? "Dictate · " + dictationLabel : "Dictate message"} aria-label="Dictate message"
-          disabled={disabled || sending} onClick={() => void voice.start()}><Mic size={18} aria-hidden="true" /></button>}
+          disabled={disabled || sending || dictationUnavailable} onClick={() => void voice.start()}><Mic size={18} aria-hidden="true" /></button>}
         <button type="submit" className={styles.send} title={sending ? "Sending message" : "Send message"} aria-label={sending ? "Sending message" : "Send message"} disabled={!canSend}>
           {sending ? <LoaderCircle size={17} className={styles.spinner} aria-hidden="true" /> : <ArrowUp size={19} strokeWidth={2.25} aria-hidden="true" />}
         </button>

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownRight, ChartNoAxesColumn, ChevronDown, ChevronLeft, ChevronRight, Clock3, Gauge, Layers3, X } from "lucide-react";
 import { agentDefinitionHttp } from "@/lib/api";
 import type { ActivityItem } from "@/lib/activity";
@@ -9,6 +9,7 @@ import type {
   QuotaMeter, QuotaWindow, UsageDashboard, UsageDays, UsageHarness, UsageScope, UsageTokens, UsageTotals,
 } from "../../../mcp/agent-control/src/usage/types";
 import { OfficeDialog } from "./office-forms";
+import { useConsoleSelection } from "./console-selection";
 import sign from "./office-usage-sign.module.css";
 import styles from "./office-usage.module.css";
 
@@ -174,13 +175,24 @@ function TokenBreakdown({ total }: { total: UsageTotals }) {
 }
 
 export function OfficeUsage({ selection, sessions, onClose }: {
-  selection: OfficeUsageSelection; sessions?: readonly ActivityItem[]; onClose: () => void;
+  selection: OfficeUsageSelection; sessions?: readonly ActivityItem[]; onClose?: () => void;
 }) {
   const [scope, setScope] = useState<OfficeUsageSelection>(selection);
   const [days, setDays] = useState<UsageDays>(7);
   const [view, setView] = useState<"models" | "threads">("models");
   const [page, setPage] = useState(0);
   const usage = useUsage({ ...scope, client: selection.client }, days, page);
+  const { setConnection, registerRefresh } = useConsoleSelection();
+  const queryClient = useQueryClient();
+  // A contextual dialog leaves the host screen in charge of the toolbar.
+  useEffect(() => {
+    if (!onClose) setConnection(usage.isError ? "offline" : usage.isPending ? "connecting" : "live");
+  }, [onClose, usage.isError, usage.isPending, setConnection]);
+  useEffect(() => {
+    if (!onClose) return registerRefresh(() => {
+      void queryClient.refetchQueries({ queryKey: ["office", "usage"], type: "active" });
+    });
+  }, [onClose, queryClient, registerRefresh]);
   const directory = usage.data;
   const result = usage.isPlaceholderData ? undefined : directory;
   const departments = directory?.departments.filter(department => department.companyId === scope.companyId);
@@ -190,7 +202,7 @@ export function OfficeUsage({ selection, sessions, onClose }: {
     setScope(next);
     setPage(0);
   }
-  return <OfficeDialog title="Limits & usage" onClose={onClose} className={styles.dialog}>
+  const content = (
     <div className={styles.content}>
       <AccountLimits />
       <section className={styles.usage} aria-labelledby="office-observed-usage">
@@ -294,5 +306,12 @@ export function OfficeUsage({ selection, sessions, onClose }: {
         </>}
       </section>
     </div>
+  );
+  if (onClose) return <OfficeDialog title="Limits & usage" onClose={onClose} className={styles.dialog}>
+    {content}
   </OfficeDialog>;
+  return <main className={styles.screen} aria-labelledby="usage-title">
+    <h1 id="usage-title" data-tauri-drag-region={window.__AGENT_CONTROL_PLATFORM__ === "macos" ? "" : undefined}>Limits &amp; usage</h1>
+    {content}
+  </main>;
 }

@@ -1,0 +1,32 @@
+[package]
+name = "agent-control-desktop"
+version = "0.1.4"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWindow", "NSToolbar"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = "=2.4.0"
+
+[profile.dev]
+debug = 0
+
+# Xcode 27 can reject a stripped proc macro before the app even links.
+[profile.dev.build-override]
+strip = "none"
+
+[profile.release]
+strip = true
+
+[profile.release.build-override]
+strip = "none"

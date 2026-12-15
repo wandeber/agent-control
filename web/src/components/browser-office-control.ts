@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OfficeConsoleTarget } from "../../../mcp/agent-control/src/office-console-protocol";
 import { controlApiBase } from "@/lib/api";
+import { desktopWindow } from "@/lib/desktop-console";
 import { shouldTryMcpApp } from "@/lib/mcp-app";
 import type { Channel } from "@/lib/office";
 
@@ -45,7 +46,7 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
   }, []);
 
   useEffect(() => {
-    if (shouldTryMcpApp() || location.protocol !== "http:" || location.hostname !== "localhost") return;
+    if (desktopWindow() === "chat" || shouldTryMcpApp() || location.protocol !== "http:" || location.hostname !== "localhost") return;
     const api = new URL(controlApiBase());
     if (api.protocol !== "http:" || api.hostname !== "localhost") return;
     const path = new URL("/api/control/office-console/poll", api);
@@ -84,6 +85,7 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
           method: "POST", cache: "no-store", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2500)]),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ tabId, pageId, visible, focused: document.hasFocus(),
+            desktop: desktopWindow() === "main" || undefined,
             receipt: visible ? receipt.current : undefined })
         });
         if (!response.ok) {

@@ -2,8 +2,8 @@
 
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import {
-  Archive, ArrowDown, ArrowLeft, ArrowRight, ChartNoAxesColumn, ChevronDown, Crown, ExternalLink, Footprints, Hash, LockKeyhole,
-  Mail, MessagesSquare, MoreHorizontal, Plus, Search, SendHorizontal, UserRound, UsersRound, X
+  AppWindow, Archive, ArrowDown, ArrowLeft, ArrowRight, ChartNoAxesColumn, ChevronDown, Crown, ExternalLink, Footprints, Hash, LockKeyhole,
+  Mail, MessagesSquare, MoreHorizontal, Plus, Search, SendHorizontal, SquarePen, UserRound, UsersRound, X
 } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { conversationKey, isCurrent, sourceNames, stateNames, type ActivityItem } from "@/lib/activity";
@@ -86,10 +86,14 @@ function initials(name: string) {
   return name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0] ?? "").join("").toLocaleUpperCase();
 }
 
-function Avatar({ name, identity, appearance, operator }: { name: string; identity: string; appearance?: string; operator?: boolean }) {
+export function identityColors(identity: string) {
   let hash = 0;
   for (const character of identity) hash = (Math.imul(hash, 31) + character.charCodeAt(0)) >>> 0;
-  const [background, foreground] = avatarColors[hash % avatarColors.length];
+  return avatarColors[hash % avatarColors.length];
+}
+
+function Avatar({ name, identity, appearance, operator }: { name: string; identity: string; appearance?: string; operator?: boolean }) {
+  const [background, foreground] = identityColors(identity);
   const colors = { "--avatar-bg": background, "--avatar-fg": foreground } as CSSProperties;
   return <span aria-hidden="true" className={styles.avatar} style={operator ? undefined : colors}>
     {operator ? <UserRound size={18} /> : appearance
@@ -311,15 +315,22 @@ function activityName(item: ActivityItem) {
   return item.name || sourceNames[item.source];
 }
 
-export function OfficeConversations({ workspace, companyChannels, initialChannel, initialItem, items, onClose, onOpen, onUsage }: {
+export function OfficeConversations({ workspace, companyChannels, initialChannel, initialItem, items,
+  onClose, onOpen, onUsage, inline, detached, onPopOut, onSelect, onNewChat, workspacePicker }: {
   workspace: string;
   companyChannels?: CompanyChannels;
   initialChannel?: Channel;
   initialItem?: ActivityItem;
   items: ActivityItem[];
-  onClose: () => void;
-  onOpen: (item: ActivityItem) => void;
+  onClose?: () => void;
+  onOpen?: (item: ActivityItem) => void;
   onUsage?: (item: ActivityItem) => void;
+  inline?: boolean;
+  detached?: boolean;
+  onPopOut?: (item: ActivityItem) => void;
+  onSelect?: (target: { conversationKey?: string; channel?: Channel }) => void;
+  onNewChat?: () => void;
+  workspacePicker?: ReactNode;
 }) {
   const [channel, select] = useState(initialChannel);
   const [selectedItem, selectItem] = useState(initialItem);
@@ -366,7 +377,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
 
   function closeDialog() {
     dialog.current?.close();
-    onClose();
+    onClose?.();
   }
 
   function sessionRow(item: ActivityItem) {
@@ -376,6 +387,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
     return <button type="button" className={`${styles.channelLink} ${styles.sessionLink}`} key={id}
       aria-current={id === selectedId ? "true" : undefined} onClick={() => {
         selectItem(item);
+        onSelect?.({ conversationKey: id });
         setBrowsing(false);
       }}>
       <Avatar name={name} identity={item.definitionId ?? id} />
@@ -389,18 +401,27 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
 
   const channelTitle = activeChannel && companyChannels && channelLabel(companyChannels, activeChannel);
   const Icon = activeChannel ? channelIcon(activeChannel) : MessagesSquare;
-  return <dialog ref={dialog} className={styles.dialog} data-office-conversations="" data-conversation-id={selectedId}
-    data-channel={activeChannel ? JSON.stringify(activeChannel) : undefined}
-    data-browsing={browsing} aria-label={workspace + " conversations"}
-    onCancel={event => { event.preventDefault(); closeDialog(); }}>
-    <aside className={styles.sidebar}>
+  const display = {
+    className: inline ? `${styles.dialog} ${styles.inline}` : styles.dialog,
+    "data-office-conversations": "",
+    "data-conversation-id": selectedId,
+    "data-channel": activeChannel ? JSON.stringify(activeChannel) : undefined,
+    "data-browsing": browsing,
+    "aria-label": workspace + " conversations"
+  };
+  const contents = <>
+    {!detached && <aside className={styles.sidebar}>
       <div className={styles.workspace}>
         <span className={styles.workspaceMark} aria-hidden="true">{initials(workspace)}</span>
         <h2 tabIndex={-1} ref={workspaceTitle} title={workspace}>{workspace}</h2>
-        <button type="button" className={styles.mobileClose} aria-label="Close conversations" title="Close conversations" onClick={closeDialog}>
+        {onNewChat && <button type="button" className={styles.composeChat} aria-label="New chat" title="New chat" onClick={onNewChat}>
+          <SquarePen size={17} aria-hidden="true" />
+        </button>}
+        {onClose && <button type="button" className={styles.mobileClose} aria-label="Close conversations" title="Close conversations" onClick={closeDialog}>
           <X size={20} aria-hidden="true" />
-        </button>
+        </button>}
       </div>
+      {workspacePicker}
       <div className={styles.search}>
         <Search size={16} aria-hidden="true" />
         <input ref={search} aria-label="Find a conversation" placeholder="Find a conversation…" value={filter}
@@ -414,6 +435,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
           keyword={keyword} onOpen={target => {
             select(target);
             selectItem(undefined);
+            onSelect?.({ channel: target });
             setBrowsing(false);
           }} onOpenShared={() => { setFilter(""); title.current?.focus({ preventScroll: true }); }}
           hasMatchingSessions={visible.length > 0} />}
@@ -431,12 +453,12 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
         <Avatar name="You" identity="operator" operator />
         <span><strong>You</strong><small>Operator</small></span>
       </div>}
-    </aside>
+    </aside>}
     <section className={styles.channel} aria-labelledby={titleId}>
       <header className={styles.channelHeader}>
-        <button type="button" className={styles.back} title="Browse conversations" aria-label="Browse conversations" onClick={() => setBrowsing(true)}>
+        {!detached && <button type="button" className={styles.back} title="Browse conversations" aria-label="Browse conversations" onClick={() => setBrowsing(true)}>
           <ArrowLeft size={20} aria-hidden="true" />
-        </button>
+        </button>}
         {current ? <Avatar name={activityName(current)} identity={current.definitionId ?? current.id}
           appearance={appearances?.[current.definitionId ?? ""]} />
           : <span className={styles.channelMark}><Icon size={22} aria-hidden="true" /></span>}
@@ -449,13 +471,17 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
           title="Thread usage" onClick={() => onUsage(current)}>
           <ChartNoAxesColumn size={17} aria-hidden="true" />
         </button>}
-        {current && <button type="button" className={styles.close} aria-label="Open full conversation"
+        {current && onOpen && <button type="button" className={styles.close} aria-label="Open full conversation"
           title="Open full conversation" onClick={() => { closeDialog(); onOpen(current); }}>
           <ExternalLink size={17} aria-hidden="true" />
         </button>}
-        <button type="button" className={styles.close} aria-label="Close conversations" title="Close conversations" onClick={closeDialog}>
+        {current && onPopOut && <button type="button" className={styles.close} aria-label="Open conversation in a new window"
+          title="Open conversation in a new window" onClick={() => onPopOut(current)}>
+          <AppWindow size={18} aria-hidden="true" />
+        </button>}
+        {onClose && <button type="button" className={styles.close} aria-label="Close conversations" title="Close conversations" onClick={closeDialog}>
           <X size={20} aria-hidden="true" />
-        </button>
+        </button>}
       </header>
       {current ? <div className={styles.commonThread}>
         <ActivityConversation key={selectedId} item={current} />
@@ -463,14 +489,18 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
         onReplay={post => { dialog.current?.close(); companyChannels.onReplay(post); }} onSent={companyChannels.onSent}
         onPostingFrom={from => {
           const to = activeChannel.to === "*" || from === activeChannel.from ? activeChannel.to : activeChannel.from;
-          select({ from, to });
+          const target = { from, to };
+          select(target);
+          onSelect?.({ channel: target });
         }} /> : <div className={styles.commonEmpty}>
         <span className={styles.emptyIcon}><MessagesSquare size={27} aria-hidden="true" /></span>
         <strong>{items.length ? "Choose a conversation" : "No conversations yet"}</strong>
         <p>{items.length ? "Select an agent conversation to read its messages and reply." : "Agent conversations will appear here as they start."}</p>
       </div>}
     </section>
-  </dialog>;
+  </>;
+  return inline ? <div {...display} data-detached={detached}>{contents}</div>
+    : <dialog ref={dialog} {...display} onCancel={event => { event.preventDefault(); closeDialog(); }}>{contents}</dialog>;
 }
 
 function ChannelNavigation({ directory, channel, activeChannel, keyword, onOpen, onOpenShared, hasMatchingSessions }: {
