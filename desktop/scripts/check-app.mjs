@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ const root = await realpath(process.argv[2]);
 const bin = windows ? root : join(root, "Contents/MacOS");
 const resources = windows ? root : join(root, "Contents/Resources");
 const helper = join(resources, "control/skills/agent-office/scripts/office.mjs");
+const execute = promisify(execFile);
 const home = await mkdtemp(join(tmpdir(), "Agent Control test "));
 const servers = [createServer(), createServer()];
 const [web, api] = await Promise.all(servers.map(async server => {
@@ -26,8 +27,9 @@ const [web, api] = await Promise.all(servers.map(async server => {
 await Promise.all(servers.map(server => new Promise(done => server.close(done))));
 
 // Keep test state, indexes and MCP registration separate from any developer session.
-const inherited = ["PATH", "SystemRoot", "SystemDrive", "ComSpec", "ProgramFiles", "ProgramFiles(x86)",
-  "PROCESSOR_ARCHITECTURE", "TEMP", "TMP", "TMPDIR", "LANG", "USER", "USERNAME", "LOGNAME"];
+const inherited = ["PATH", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)",
+  "ProgramW6432", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "ALLUSERSPROFILE", "PUBLIC",
+  "COMPUTERNAME", "USERDOMAIN", "PROCESSOR_ARCHITECTURE", "TEMP", "TMP", "TMPDIR", "LANG", "USER", "USERNAME", "LOGNAME"];
 const env = {
   ...Object.fromEntries(inherited.filter(key => process.env[key]).map(key => [key, process.env[key]])),
   AGENT_CONTROL_DESKTOP_PORT: String(web), AGENT_CONTROL_DESKTOP_API_PORT: String(api),
@@ -38,6 +40,22 @@ const env = {
   PI_CODING_AGENT_SESSION_DIR: join(home, "pi"), AGENT_CONTROL_OPENCODE_DB: join(home, "opencode.db"),
   AGENT_CONTROL_OPENCHAMBER_PORT: "0", CODEX_THREAD_ID: randomUUID()
 };
+if (windows) {
+  // Give WebView2 a real, isolated profile while retaining the machine-wide runtime.
+  await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(path => mkdir(path)));
+  env.WEBVIEW2_USER_DATA_FOLDER = join(home, "WebView2");
+  // Surface loader and database errors directly, before launching the GUI subsystem.
+  await execute(join(bin, "node.exe"), ["--input-type=module", "-e", `
+    import { startControlServer } from "./mcp/agent-control/dist/control-server.js";
+    import { startStaticWebServer } from "./mcp/agent-control/dist/cli/web.js";
+    const host = "localhost";
+    const web = await startStaticWebServer({ host, port: 0, rootDir: "web-runtime" });
+    const api = await startControlServer({ host, port: 0, desktop: true, uiOrigin: "http://localhost:" + web.address().port });
+    web.close();
+    await api.close();
+  `], { env: { ...env, AGENT_CONTROL_DB: join(home, "probe.sqlite") }, cwd: join(resources, "control"), timeout: 30000 });
+  console.log("The installed Windows service started independently.");
+}
 // A test instance must not restore windows from a previous macOS app session.
 const args = windows ? [] : ["-ApplePersistenceIgnoreState", "YES"];
 const app = spawn(join(bin, windows ? "agent-control-desktop.exe" : "agent-control-desktop"), args, {
@@ -46,7 +64,6 @@ const app = spawn(join(bin, windows ? "agent-control-desktop.exe" : "agent-contr
 const exited = once(app, "exit");
 const origin = "http://localhost:" + web;
 const control = "http://localhost:" + api + "/api/control";
-const execute = promisify(execFile);
 async function office(...args) {
   const { stdout } = await execute(join(bin, windows ? "node.exe" : "node"), [helper, ...args, "--console", "desktop"],
     { env, cwd: home, timeout: 35_000, windowsHide: true });
@@ -59,13 +76,23 @@ async function waitForReady(check, timeout = 60_000) {
     if (await check()) return;
     await delay(500);
   }
+  if (windows) {
+    const report = await execute(join(env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", `
+        Get-Process -Id ${app.pid} | Select-Object ProcessName,Responding,MainWindowTitle
+        Get-CimInstance Win32_Process -Filter 'ParentProcessId=${app.pid}' | Select-Object -ExpandProperty Name
+      `], { env, timeout: 10000 }).catch(() => null);
+    if (report) console.error(report.stdout);
+  }
   throw new Error("The packaged desktop app did not become ready.");
 }
 
 try {
   await waitForReady(async () => {
     const response = await fetch(control + "/office", { headers: { origin }, signal: AbortSignal.timeout(2000) }).catch(() => null);
-    return response?.ok;
+    if (!response) return false;
+    assert.equal(response.status, 200, "The installed office API rejected its own console.");
+    return true;
   });
   assert.equal((await fetch(control + "/office", { headers: { origin: "http://localhost:1" } })).status, 403);
   const dictation = await (await fetch(control + "/chat/transcribe", { headers: { origin } })).json();
