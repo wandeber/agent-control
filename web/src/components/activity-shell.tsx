@@ -10,7 +10,7 @@ import {
   activityMessagesPath, activityTree, conversationKey, elapsed, isCurrent, sourceNames, stateNames, type ActivityBranch, type ActivityItem,
   type ActivityPage, type ActivitySnapshot, type ActivitySource, type ActivityState
 } from "@/lib/activity";
-import { controlApiBase, fetchAgentMessages, fetchAgentQuestions } from "@/lib/api";
+import { controlApiBase, fetchAgentMessages, fetchAgentQuestions, useNativeQuestions } from "@/lib/api";
 import { NewChat, ReplyBox } from "./conversation";
 import { buildTranscript } from "@/lib/chat-transcript";
 import type { PermissionRequest } from "@/lib/types";
@@ -255,6 +255,7 @@ export function ActivityDetail({ item, onClose, onRun, permissions }: {
 }
 
 export function ActivityConversation({ item, permissions }: { item: ActivityItem; permissions?: PermissionRequest[] }) {
+  const native = useNativeQuestions(!!item.questionPending && item.id.startsWith("codex:"), item.id);
   const questions = useQuery({
     queryKey: ["agent-questions", item.agentId, !!item.questionPending], enabled: !!item.agentId, gcTime: 0,
     queryFn: ({ signal }) => fetchAgentQuestions(item.agentId!, signal), retry: false,
@@ -298,7 +299,7 @@ export function ActivityConversation({ item, permissions }: { item: ActivityItem
     } else if (followsLatest.current && !olderAnchor.current) {
       pane.scrollTop = pane.scrollHeight;
     }
-  }, [data, questions.data]);
+  }, [data, questions.data, native]);
   useEffect(() => {
     const pane = scroll.current;
     if (!pane) return;
@@ -349,8 +350,8 @@ export function ActivityConversation({ item, permissions }: { item: ActivityItem
           <summary>Past questions and reviews ({previous.length})</summary>
           {historyOpen && <QuestionCards requests={previous} />}
         </details>}
-        {pending.length > 0 && <QuestionCards requests={pending} />}
-        {item.questionPending && !pending.length && !questions.isFetching && !questions.isError &&
+        {(pending.length > 0 || !!native?.length) && <QuestionCards requests={pending} native={native} />}
+        {item.questionPending && !native && !pending.length && !questions.isFetching && !questions.isError &&
           <p className="activity-message-state" role="status">A question is pending in {sourceNames[item.source]}. Open the original session to answer it.</p>}
         {questions.isError && <p role="alert">Could not load questions and reviews.</p>}
       </div>

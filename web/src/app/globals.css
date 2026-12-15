@@ -1863,6 +1863,13 @@ select {
 .question-card-owner > button:hover { text-decoration: underline; }
 .question-card-owner > span:last-child { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .question-card h3 { font-size: 12px; font-weight: 700; margin-bottom: 10px; }
+.native-question section + section { margin-top: 16px; }
+.native-question h3, .native-question li div { white-space: pre-wrap; line-height: 1.5; }
+.native-question ol { list-style: none; display: grid; gap: 5px; }
+.native-question li { display: flex; align-items: baseline; gap: 9px; font-size: 12px; padding: 8px 10px; border-radius: 7px; background: color-mix(in srgb, currentColor 5%, transparent); }
+.native-question li > span { flex: none; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--chat-soft, var(--muted)); }
+.native-question small { display: block; font-size: .9em; margin-top: 2px; color: var(--chat-soft, var(--muted)); }
+.native-question > p { margin-top: 12px; color: var(--chat-soft, var(--muted)); font-size: 11px; }
 .question-card fieldset { min-width: 0; margin: 0 0 12px; }
 .question-card legend { float: none; width: 100%; padding: 0; margin-bottom: 8px; font-size: 12px; line-height: 1.5; }
 .question-options { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, MessageCircleQuestion } from "lucide-react";
 import { answerUserQuestion, reviewMediaUrl } from "@/lib/api";
 import { useConsoleSelection } from "./console-selection";
+import type { NativeQuestionGroup } from "@/lib/activity";
 import type { UserQuestionAnswers, UserQuestionRequest } from "@/lib/types";
 
 export function QuestionBadge({ count, avatar = false }: { count: number; avatar?: boolean }) {
@@ -15,8 +16,11 @@ export function QuestionBadge({ count, avatar = false }: { count: number; avatar
   </span>;
 }
 
-export function QuestionInbox({ requests, expanded, onExpandedChange, onSelectAgent }: { requests: UserQuestionRequest[]; expanded: boolean; onExpandedChange: (expanded: boolean) => void; onSelectAgent: (request: UserQuestionRequest) => void }) {
-  const pending = requests.filter(request => request.state === "pending");
+export function QuestionInbox({ requests, native = [], expanded, onExpandedChange, onSelectAgent }: { requests: UserQuestionRequest[]; native?: NativeQuestionGroup[]; expanded: boolean; onExpandedChange: (expanded: boolean) => void; onSelectAgent: (request: UserQuestionRequest) => void }) {
+  const pending = [
+    ...requests.filter(request => request.state === "pending"),
+    ...native.map(group => ({ question_id: group.activityId, agent_title: group.name, group }))
+  ];
   const [cursor, setCursor] = useState({ id: pending[0]?.question_id, index: 0 });
   const selectedIndex = pending.findIndex(request => request.question_id === cursor.id);
   const page = selectedIndex >= 0 ? selectedIndex : Math.max(0, Math.min(cursor.index, pending.length - 1));
@@ -25,9 +29,9 @@ export function QuestionInbox({ requests, expanded, onExpandedChange, onSelectAg
     setCursor(previous => previous.id === selectedId && previous.index === page ? previous : { id: selectedId, index: page });
   }, [selectedId, page]);
   const previousIds = useRef(new Set<string>());
-  const pendingIds = pending.map(request => request.question_id).join(":");
+  const pendingIds = JSON.stringify(pending.map(request => request.question_id));
   useEffect(() => {
-    const next = new Set(pendingIds ? pendingIds.split(":") : []);
+    const next = new Set<string>(JSON.parse(pendingIds));
     if ([...next].some(id => !previousIds.current.has(id))) onExpandedChange(true);
     previousIds.current = next;
   }, [pendingIds, onExpandedChange]);
@@ -46,14 +50,36 @@ export function QuestionInbox({ requests, expanded, onExpandedChange, onSelectAg
     <div className="question-inbox-body" hidden={!expanded}>
       {/* Keep each form mounted so paging and live updates preserve unfinished answers. */}
       {pending.map((request, index) => <div key={request.question_id} hidden={index !== page}>
-        <QuestionCard request={request} onSelectAgent={onSelectAgent} showFiles={expanded && index === page} />
+        {"group" in request ? <NativeCard group={request.group} /> :
+          <QuestionCard request={request} onSelectAgent={onSelectAgent} showFiles={expanded && index === page} />}
       </div>)}
     </div>
   </aside>;
 }
 
-export function QuestionCards({ requests, onSelectAgent }: { requests: UserQuestionRequest[]; onSelectAgent?: (request: UserQuestionRequest) => void }) {
-  return <div className="question-cards">{requests.map(request => <QuestionCard key={request.question_id} request={request} onSelectAgent={onSelectAgent} />)}</div>;
+export function QuestionCards({ requests, native, onSelectAgent }: { requests: UserQuestionRequest[]; native?: NativeQuestionGroup[]; onSelectAgent?: (request: UserQuestionRequest) => void }) {
+  return <div className="question-cards">
+    {requests.map(request => <QuestionCard key={request.question_id} request={request} onSelectAgent={onSelectAgent} />)}
+    {native?.map(group => <NativeCard key={group.activityId} group={group}/>)}
+  </div>;
+}
+
+function NativeCard({ group }: { group: NativeQuestionGroup }) {
+  const client = group.source === "codex-cli" ? "Codex CLI" : "Codex Desktop";
+  return <article className="question-card native-question" aria-label={`Pending question in ${client}`}>
+    <div className="question-card-owner">
+      <QuestionBadge count={1}/><strong>{group.name}</strong>
+      <span title={group.project}>{group.project}</span>
+    </div>
+    {group.questions.map(({ prompt, options }, index) => <section key={index}>
+      <h3 dir="auto">{prompt ?? "Question pending"}</h3>
+      {options?.length ? <ol>{options.map((option, order) => <li key={order}>
+        <span aria-hidden="true">{order + 1}</span>
+        <div dir="auto">{option.label}{option.description && <small>{option.description}</small>}</div>
+      </li>)}</ol> : null}
+    </section>)}
+    <p>Read only · Answer in {client}</p>
+  </article>;
 }
 
 function ReviewMedia({ request }: { request: UserQuestionRequest }) {

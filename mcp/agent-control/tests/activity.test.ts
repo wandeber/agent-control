@@ -76,8 +76,8 @@ it("keeps a working Codex thread flagged until all current questions are answere
     history.exec(`create table thread_turns(thread_id, status, started_at, completed_at, rollout_ordinal);
       insert into thread_turns values ('desktop','inProgress',unixepoch(),null,10);
       create table thread_items(thread_id, item_type, item_id, item_json, rollout_ordinal);
-      insert into thread_items values ('desktop','agentMessage','old','{"delivery":"async","questions":[{}]}',5),
-        ('desktop','agentMessage','call-a','{"delivery":"async","questions":[{},{}]}',11)`);
+      insert into thread_items values ('desktop','agentMessage','old','{"delivery":"async","questions":[{"title":"Previous turn"}]}',5),
+        ('desktop','agentMessage','call-a','{"id":"call-a","delivery":"async","text":"Pick a color","questions":[{"title":"Already answered"},{"title":"Pick a color","options":["Blue","Gold"]}]}',11)`);
     const monitor = new ActivityMonitor(store);
     const reply = (index: number) => {
       const body = JSON.stringify([{ questionItemId: JSON.stringify(["request_user_input_async", "call-a", index]), answer: "private" }]);
@@ -88,11 +88,17 @@ it("keeps a working Codex thread flagged until all current questions are answere
     reply(0);
     const partial = await monitor.snapshot();
     expect(partial.items[0]).toMatchObject({ state: "working", questionPending: true });
-    expect(JSON.stringify(partial)).not.toContain("private");
+    expect(JSON.stringify(partial)).not.toMatch(/private|Pick a color|Gold/);
+    expect(await monitor.nativeQuestions()).toMatchObject([{ activityId: "codex:desktop",
+      questions: [{ prompt: "Pick a color", options: [{ label: "Blue" }, { label: "Gold" }] }] }]);
+    expect(await monitor.nativeQuestions("codex:other")).toEqual([]);
+    expect(monitor.messages("codex:desktop").messages.map(message => message.text)).toEqual(["private"]);
     reply(1);
     const [answered] = (await monitor.snapshot()).items;
     expect(answered.state).toBe("working");
     expect(answered.questionPending).toBeFalsy();
+    expect(await monitor.nativeQuestions()).toEqual([]);
+    expect(monitor.messages("codex:desktop").messages.map(message => message.text)).toEqual(["Pick a color", "private", "private"]);
   } finally { index.close(); history.close(); store.close(); }
 });
 
@@ -190,12 +196,44 @@ it("distinguishes a CLI question from a subsequent wait for a tool", async () =>
     const monitor = new ActivityMonitor(store);
     append({ type: "function_call", name: "request_user_input", call_id: "one" });
     expect((await monitor.snapshot()).items[0]).toMatchObject({ state: "waiting", questionPending: true });
+    expect(await monitor.nativeQuestions()).toMatchObject([{ source: "codex-cli", questions: [{}] }]);
     append({ type: "function_call_output", call_id: "one" });
     append({ type: "function_call", name: "wait", call_id: "two" });
     const [item] = (await monitor.snapshot()).items;
     expect(item.state).toBe("waiting");
     expect(item.questionPending).toBeFalsy();
   } finally { index.close(); store.close(); }
+});
+
+it("offers only public pending Codex choices to the local UI and clears them when the turn ends", async () => {
+  const index = new Database(join(home, "state_5.sqlite"));
+  const path = join(home, "sessions", "rollout.jsonl");
+  mkdirSync(join(home, "sessions"));
+  index.exec("create table threads(id, source, cwd, rollout_path, updated_at, archived)");
+  index.prepare("insert into threads values ('desktop','vscode','/repo',?,unixepoch(),0)").run(path);
+  index.close();
+  const questions = [
+    { question: "Which mix?", options: [{ label: "Dry", description: "Original" }, { label: "Wet" }] },
+    { question: "Hidden", isSecret: true, options: [{ label: "Secret" }] }
+  ];
+  writeFileSync(path, [
+    { type: "session_meta", payload: { id: "desktop" } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: "current" } },
+    { type: "response_item", payload: { type: "function_call", name: "request_user_input", call_id: "ask", arguments: JSON.stringify({ questions }) } }
+  ].map(row => JSON.stringify(row) + "\n").join(""));
+  const origin = "http://localhost:3766";
+  const server = await startControlServer({ host: "localhost", port: 0, uiOrigin: origin });
+  try {
+    const url = `http://localhost:${(server.server.address() as AddressInfo).port}/api/control/questions/native?activity_id=codex:desktop`;
+    expect((await fetch(url)).status).toBe(403);
+    const read = async () => (await fetch(url, { headers: { origin } })).json();
+    expect(await read()).toMatchObject({ questions: [{ source: "codex", questions: [
+      { prompt: "Which mix?", options: [{ label: "Dry", description: "Original" }, { label: "Wet" }] }, {}
+    ] }] });
+    expect(JSON.stringify(await read())).not.toMatch(/Hidden|Secret/);
+    appendFileSync(path, JSON.stringify({ type: "event_msg", payload: { type: "turn_aborted", turn_id: "current" } }) + "\n");
+    expect(await read()).toEqual({ questions: [] });
+  } finally { await server.close(); }
 });
 
 it("interleaves CLI rollout calls with public text and hides internal context", async () => {

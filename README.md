@@ -621,6 +621,14 @@ to expose question IDs and matching replies in the active turn. Blocking
 requests use the recent session log. Standalone Pi sessions lack a reliable
 pending-question signal. The indicator never guesses from chat text.
 
+The local **Full Console** inbox and the corresponding conversation show
+pending Codex questions as read-only cards. Async requests use the current
+turn's question IDs, titles and available choices. Blocking requests use
+structured tool arguments in the current session log. If only a pending
+signal is available, the card shows a notice. Answer in the original Codex
+client. The card clears on resolution or turn end. Native cards are separate
+from Agent Control questions and file reviews, which remain answerable here.
+
 Use **Assign work** for one or more departments. Select a department sign
 for **Assign goal**, its team channel, members, history and editing.
 Each department accepts one active assignment. Its lead can handle the task

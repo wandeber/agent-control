@@ -113,6 +113,7 @@ function mergeManaged(store, agents, items, voice, openCodeQuestions, now, since
             candidate.parentId = previous.parentId;
             candidate.goalActive = previous.goalActive;
             candidate.questionPending = previous.questionPending;
+            candidate.nativeQuestions = previous.nativeQuestions;
             candidate.messages ??= previous.messages;
             candidate.model ??= previous.model;
             candidate.directory ||= previous.directory;
@@ -220,6 +221,18 @@ export class ActivityMonitor {
         const read = this.find(id)?.messages;
         return read?.(before, includeTools) ?? { messages: [] };
     }
+    async nativeQuestions(activityId) {
+        const snapshot = await this.snapshot();
+        const result = [];
+        for (const { id, agentId, source, name, project, questionPending } of snapshot.items) {
+            if (!questionPending || (activityId && id !== activityId) || (source !== "codex" && source !== "codex-cli"))
+                continue;
+            const questions = this.observed.get(false)?.get(id)?.nativeQuestions;
+            if (questions?.length)
+                result.push({ activityId: id, agentId, source, name, project, questions });
+        }
+        return result;
+    }
     async collect(all) {
         const now = Date.now(), since = all ? 0 : now - 7 * 86400_000;
         const sources = {
@@ -264,7 +277,7 @@ export class ActivityMonitor {
         }
         const snapshot = { items: [], observedAt: now, sources };
         const projects = activityProjects(items.values());
-        for (const { messages, directory, deliveries: controllerDeliveries, ...item } of items.values()) {
+        for (const { messages, directory, deliveries: controllerDeliveries, nativeQuestions, ...item } of items.values()) {
             if (controllerDeliveries)
                 deliveries.push(...controllerDeliveries);
             if (item.parentId === item.id || !items.has(item.parentId ?? ""))

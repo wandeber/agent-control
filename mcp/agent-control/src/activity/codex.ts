@@ -8,7 +8,7 @@ import type Database from "../storage/database.js";
 import { isPublic, jsonRecord, label, localDb, publicMessage, recentSignal, record, sessionTail, type Observation } from "./local.js";
 import { activityTool, mergeActivityTools } from "./tool-messages.js";
 import { codexDeliveries } from "./codex-deliveries.js";
-import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivityState } from "./types.js";
+import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivityState, type NativeQuestion } from "./types.js";
 
 interface Thread {
   id: string;
@@ -64,7 +64,18 @@ function codexUserMessage(item: Record<string, unknown>) {
     if (Array.isArray(kinds) && typeof kinds[index] === "string" && kinds[index] !== "unknown") return kinds[index] === "user.text";
     return !INTERNAL_USER_TEXT.test(part.text);
   }) : typeof item.content === "string" && !INTERNAL_USER_TEXT.test(item.content) ? item.content : [];
-  return publicMessage("user", content);
+  const visible = publicMessage("user", content);
+  const reply = visible[0]?.text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
+  if (reply) {
+    try {
+      const entries = JSON.parse(reply[1]!);
+      if (Array.isArray(entries) && entries.length && entries.every(entry =>
+        typeof entry?.questionItemId === "string" && typeof entry.answer === "string")) {
+        return publicMessage("user", entries.map(entry => entry.answer).join("\n"));
+      }
+    } catch { /* Leave ordinary user text untouched. */ }
+  }
+  return visible;
 }
 
 function nativeTool(type: string, item: Record<string, unknown>, id: string) {
@@ -108,7 +119,7 @@ function rolloutTool(item: Record<string, unknown>, id: string) {
   }
 }
 
-function messages(history: string | undefined, home: string, thread: Thread, before?: number, includeTools = false) {
+function messages(history: string | undefined, home: string, thread: Thread, pending: PendingInput[], before?: number, includeTools = false) {
   if (history) {
     let db: Database.Database | undefined;
     try {
@@ -122,7 +133,11 @@ function messages(history: string | undefined, home: string, thread: Thread, bef
         const messages = rows.slice(0, 40).reverse().flatMap(row => {
           const item = jsonRecord(row.item_json);
           if (!item || !isPublic(item)) return [];
-          if (row.item_type === "agentMessage") return publicMessage("assistant", item.text, item.phase);
+          if (row.item_type === "agentMessage") {
+            // Desktop also emits a Markdown copy. Show it as history once the card is gone.
+            if (item.delivery === "async" && pending.some(input => input.callId === item.id)) return [];
+            return publicMessage("assistant", item.text, item.phase);
+          }
           if (row.item_type === "userMessage") return codexUserMessage(item);
           const tool = nativeTool(row.item_type, item, typeof item.id === "string" && item.id ? item.id : `item:${row.rollout_ordinal}`);
           return tool ? [tool] : [];
@@ -145,11 +160,37 @@ function messages(history: string | undefined, home: string, thread: Thread, bef
   return { before: page.before, messages: includeTools ? mergeActivityTools(messages) : messages };
 }
 
-function tailState(home: string, thread: Thread, now: number, fallback: ActivityState): ActivityState | "question" {
+function questionText(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+// An empty entry represents a confirmed prompt whose contents are unavailable.
+// Never use the surrounding assistant text or arbitrary tool arguments as a label.
+function displayQuestion(value: unknown, delivery: "async" | "blocking"): NativeQuestion {
+  const question = record(value);
+  if (!question || !isPublic(question) || question.isSecret || question.is_secret) return {};
+  const prompt = questionText(delivery === "async" ? question.title : question.question);
+  if (!prompt) return {};
+  const options = Array.isArray(question.options) ? question.options.flatMap(value => {
+    const option = record(value);
+    if (option && (!isPublic(option) || option.isSecret)) return [];
+    const label = questionText(option ? option.label : value);
+    return label ? [{ label, description: questionText(option?.description) }] : [];
+  }) : [];
+  return options.length ? { prompt, options } : { prompt };
+}
+
+interface Turn { status: string; turn_id?: string; started_at: number; completed_at: number; rollout_ordinal: number }
+interface PendingInput { callId: string; question: NativeQuestion }
+
+function tailState(home: string, thread: Thread, now: number, fallback: ActivityState, turn?: Turn): ActivityState | NativeQuestion[] {
   if (!existsSync(thread.rollout_path) || !belongsToThread(thread.rollout_path, home, thread.id)) return fallback;
   try {
     const resolved = new Set<string>();
-    for (const row of sessionTail(join(home, "sessions"), thread.rollout_path).rows.reverse()) {
+    const rows = sessionTail(join(home, "sessions"), thread.rollout_path).rows.reverse();
+    const start = rows.find(row => row.type === "event_msg" && row.payload?.type === "task_started")?.payload;
+    if (turn?.turn_id && start?.turn_id && turn.turn_id !== start.turn_id) return fallback;
+    for (const row of rows) {
       const item = row.payload;
       if (!item) continue;
       if (row.type === "event_msg") {
@@ -160,7 +201,11 @@ function tailState(home: string, thread: Thread, now: number, fallback: Activity
       if (row.type !== "response_item") continue;
       if (item.type === "function_call_output" || item.type === "custom_tool_call_output") resolved.add(item.call_id);
       if (item.type === "function_call" && isWait(item.name, item.namespace) && !resolved.has(item.call_id)) {
-        return item.name === "request_user_input" ? "question" : "waiting";
+        if (item.name !== "request_user_input") return "waiting";
+        if (!start || !item.call_id || !isPublic(item)) return [{}];
+        const args = typeof item.arguments === "string" ? jsonRecord(item.arguments) : record(item.arguments);
+        return args && isPublic(args) && Array.isArray(args.questions) && args.questions.length
+          ? args.questions.map(value => displayQuestion(value, "blocking")) : [{}];
       }
     }
   } catch { /* A rotation can race an index read. */ }
@@ -169,7 +214,8 @@ function tailState(home: string, thread: Thread, now: number, fallback: Activity
 
 function turnReader(db?: Database.Database) {
   try {
-    return db?.prepare(`select status, started_at, completed_at, rollout_ordinal from thread_turns
+    const hasId = db?.prepare("select 1 from pragma_table_info('thread_turns') where name='turn_id'").get();
+    return db?.prepare(`select status, started_at, completed_at, rollout_ordinal${hasId ? ",turn_id" : ""} from thread_turns
       where thread_id = ? order by rollout_ordinal desc limit 1`);
   } catch { return undefined; }
 }
@@ -179,15 +225,16 @@ function turnReader(db?: Database.Database) {
 function questionReader(db?: Database.Database) {
   if (!db) return;
   try {
-    const questions = db.prepare(`select item_id, json_array_length(item_json,'$.questions') as total
-      from thread_items where thread_id=? and rollout_ordinal>=? and item_type='agentMessage'
-      and json_extract(item_json,'$.delivery')='async' and json_array_length(item_json,'$.questions')>0`);
+    const hasId = db.prepare("select 1 from pragma_table_info('thread_items') where name='turn_id'").get();
+    const scope = "thread_id=? and rollout_ordinal>=?" + (hasId ? " and (? is null or turn_id=?)" : "");
+    const questions = db.prepare(`select item_id, item_json from thread_items where ${scope} and item_type='agentMessage'
+      and json_extract(item_json,'$.delivery')='async' and json_array_length(item_json,'$.questions')>0 order by rollout_ordinal`);
     const open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>";
-    // Keep question text and answers in SQLite. An ordinary message cannot
+    // Keep answers in SQLite. An ordinary message cannot
     // acknowledge a question, including when it quotes part of the envelope.
     const replies = db.prepare(`with messages as (
         select trim(json_extract(item_json,'$.content[0].text'),char(9,10,13,32)) as body
-        from thread_items where thread_id=? and rollout_ordinal>=? and item_type='userMessage'
+        from thread_items where ${scope} and item_type='userMessage'
       ), envelopes as (
         select substr(body,${open.length + 1},length(body)-${open.length + close.length}) as payload
         from messages where body glob '${open}*${close}'
@@ -195,18 +242,24 @@ function questionReader(db?: Database.Database) {
       select json_extract(answer.value,'$.questionItemId') as id
       from envelopes, json_each(case when json_valid(payload) then payload end) answer
       where answer.type='object'`).pluck();
-    return (thread: string, start: number) => {
+    return (thread: string, turn: Turn): PendingInput[] => {
       try {
-        const calls = questions.all(thread, start) as { item_id: string; total: number }[];
-        if (!calls.length) return false;
-        const answered = new Set(replies.all(thread, start));
+        const params = [thread, turn.rollout_ordinal, ...(hasId ? [turn.turn_id ?? null, turn.turn_id ?? null] : [])];
+        const calls = questions.all(...params) as { item_id: string; item_json: string }[];
+        if (!calls.length) return [];
+        const answered = new Set(replies.all(...params));
+        const pending: PendingInput[] = [];
         for (const call of calls) {
-          for (let index = 0; index < call.total; index++) {
-            if (!answered.has(JSON.stringify(["request_user_input_async", call.item_id, index]))) return true;
+          const item = jsonRecord(call.item_json);
+          if (!item || !Array.isArray(item.questions) || !call.item_id) continue;
+          for (const [index, question] of item.questions.entries()) {
+            if (answered.has(JSON.stringify(["request_user_input_async", call.item_id, index]))) continue;
+            pending.push({ callId: call.item_id, question: isPublic(item) ? displayQuestion(question, "async") : {} });
           }
         }
+        return pending;
       } catch { /* An incomplete projection is not a request for input. */ }
-      return false;
+      return [];
     };
   } catch { return undefined; } // Older projections lack thread_items.
 }
@@ -240,19 +293,23 @@ export function codexActivity(now: number, since: number, registered: Set<string
       if (!parent && thread.source.startsWith("{")) {
         try { parent = JSON.parse(thread.source).subagent?.thread_spawn?.parent_thread_id; } catch { /* Unknown source. */ }
       }
-      const turn = lastTurn?.get(thread.id) as { status: string; started_at: number; completed_at: number; rollout_ordinal: number } | undefined;
+      const turn = lastTurn?.get(thread.id) as Turn | undefined;
       const updatedAt = Math.max(thread.updated_at, turn?.completed_at ?? 0, turn?.started_at ?? 0) * 1000;
       let state: ActivityState = turn?.status === "completed" ? "completed" : turn?.status === "failed" ? "failed"
         : turn?.status === "interrupted" ? "stopped" : "unknown";
-      let questionPending = turn?.status === "inProgress" && pendingQuestion?.(thread.id, turn.rollout_ordinal);
+      const pending = turn?.status === "inProgress" ? pendingQuestion?.(thread.id, turn) ?? [] : [];
+      let nativeQuestions = pending.map(input => input.question);
       if (turn?.status === "inProgress" || !turn) {
         const signal = recentSignal(updatedAt, now);
         if (turn || signal === "working" || (!lastTurn && updatedAt >= now - 7 * 86400_000)) {
-          const tail = tailState(home, thread, now, turn ? signal : "unknown");
-          if (tail === "question") questionPending = true;
-          if (tail === "completed" || tail === "stopped") questionPending = false;
-          if (tail === "question") state = "waiting";
-          else if (!turn || signal === "working") state = tail;
+          const tail = tailState(home, thread, now, turn ? signal : "unknown", turn);
+          if (Array.isArray(tail)) {
+            nativeQuestions.push(...tail);
+            state = "waiting";
+          } else {
+            if (tail === "completed" || tail === "stopped") nativeQuestions = [];
+            if (!turn || signal === "working") state = tail;
+          }
         }
       }
       const item: Observation = {
@@ -260,8 +317,8 @@ export function codexActivity(now: number, since: number, registered: Set<string
         name: label(thread.name) || label(thread.agent_path && basename(thread.agent_path).replaceAll("_", " "))
           || label(thread.agent_nickname) || defaultAgentName(thread.id),
         directory: thread.cwd, model: label(thread.model) || undefined, state, updatedAt,
-        questionPending: questionPending || undefined,
-        messages: (before, includeTools) => messages(history, home, thread, before, includeTools)
+        questionPending: nativeQuestions?.length ? true : undefined, nativeQuestions,
+        messages: (before, includeTools) => messages(history, home, thread, nativeQuestions.length ? pending : [], before, includeTools)
       };
       items.set(thread.id, item);
       if (parent) {

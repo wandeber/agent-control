@@ -1,6 +1,7 @@
 "use client";
 
 import { AgentDetailReader } from "./agent-detail-reader";
+import type { NativeQuestionGroup } from "./activity";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -478,6 +479,21 @@ interface McpRefreshPayload {
 export function reviewMediaUrl(questionId: string, id: string) {
   if (shouldTryMcpApp()) return null;
   return `${controlApiBase()}/api/control/questions/${encodeURIComponent(questionId)}/media/${encodeURIComponent(id)}`;
+}
+
+export function useNativeQuestions(enabled = true, activityId?: string) {
+  const active = enabled && !shouldTryMcpApp();
+  const query = useQuery({
+    queryKey: ["native-questions", activityId], enabled: active, gcTime: 0, retry: false,
+    refetchInterval: 2500, refetchOnWindowFocus: "always", networkMode: "always",
+    queryFn: async ({ signal }): Promise<NativeQuestionGroup[]> => {
+      const filter = activityId ? "?activity_id=" + encodeURIComponent(activityId) : "";
+      const response = await fetch(`${controlApiBase()}/api/control/questions/native${filter}`, { signal, cache: "no-store" });
+      if (!response.ok) throw new Error("Could not read native questions.");
+      return (await response.json()).questions;
+    }
+  });
+  return active && !query.isError ? query.data : undefined;
 }
 
 export async function fetchAgentQuestions(agentId: string, signal: AbortSignal): Promise<UserQuestionRequest[]> {

@@ -205,6 +205,9 @@ export async function startControlServer(options: ControlServerOptions): Promise
         response.setHeader("Cache-Control", "private, no-store");
         const media = url.pathname.match(/^\/api\/control\/questions\/([^/]+)\/media\/([^/]+)$/);
         if (media) serveQuestionMedia(store, request, response, media[1]!, media[2]!);
+        else if (url.pathname === "/api/control/questions/native") {
+          sendJson(response, 200, { questions: await activity.nativeQuestions(url.searchParams.get("activity_id") ?? undefined) });
+        }
         else if (url.pathname === "/api/control/questions/list") {
           sendJson(response, 200, { questions: controller.listConsoleQuestions(url.searchParams.get("agent_id") ?? "") });
         } else sendJson(response, 404, { error: "Question not found." });

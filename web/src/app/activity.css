@@ -506,5 +506,5 @@
 .question-history summary { cursor: pointer; color: var(--chat-soft, var(--muted)); font-size: 13px; }
 .activity-messages .question-card { padding: clamp(12px, 2vw, 20px); border-radius: 14px; }
 .activity-messages .question-card h3 { font-size: 16px; }
-.activity-messages .question-card legend, .activity-messages .question-options label { font-size: 14px; }
+.activity-messages .question-card legend, .activity-messages .question-options label, .activity-messages .native-question li { font-size: 14px; }
 .activity-messages .question-card textarea { font-size: 14px; }

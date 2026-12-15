@@ -1,11 +1,12 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import Database from "../storage/database.js";
-import type { ActivityDelivery, ActivityItem, ActivityMessage, ActivityPage, ActivityState } from "./types.js";
+import type { ActivityDelivery, ActivityItem, ActivityMessage, ActivityPage, ActivityState, NativeQuestion } from "./types.js";
 
 export interface Observation extends Omit<ActivityItem, "project" | "projectId"> {
   directory?: string | null;
   deliveries?: ActivityDelivery[];
+  nativeQuestions?: NativeQuestion[];
   // The reader is never serialized. A browser supplies an observed id, never a path.
   messages?: (before?: number, includeTools?: boolean) => ActivityPage;
 }

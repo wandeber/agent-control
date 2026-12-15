@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { QuestionInbox } from "./user-questions";
+import { QuestionCards, QuestionInbox } from "./user-questions";
 import { ConsoleSelectionProvider } from "./console-selection";
 import { Timeline } from "./timeline";
 import { combineRunSnapshots } from "../lib/run-snapshots";
@@ -18,6 +18,18 @@ it("pages pending rooms one at a time with no implied answer or selection", () =
   expect(html).toContain('<div hidden=""><form class="question-card" data-question-id="B"');
   expect(html.match(/Send answer/g)).toHaveLength(2);
   expect(html.match(/<textarea/g)).toHaveLength(2);
+});
+it("shows native choices in the inbox and chat without adding a second answer form", () => {
+  const native = [{ activityId: "codex:thread", source: "codex" as const, name: "Mira", project: "Studio",
+    questions: [{ prompt: "Which mix?", options: [{ label: "Dry", description: "Original" }, { label: "Wet" }] }] }];
+  const inbox = renderToStaticMarkup(<ConsoleSelectionProvider><QuestionInbox requests={[question("A")]} native={native}
+    expanded onExpandedChange={() => {}} onSelectAgent={() => {}} /></ConsoleSelectionProvider>);
+  expect(inbox).toContain("Question 1 of 2");
+  expect(inbox).toContain("Which mix?");
+  expect(inbox.match(/Send answer/g)).toHaveLength(1);
+  const chat = renderToStaticMarkup(<QuestionCards requests={[]} native={native}/>);
+  for (const text of ["Mira", "Which mix?", "Dry", "Original", "Wet", "Answer in Codex Desktop"]) expect(chat).toContain(text);
+  expect(chat).not.toMatch(/<form|<input|<button|<textarea/);
 });
 function snapshot(agent: string, from: number, until: number, spans: Array<[number, number | null]>): DashboardSnapshot {
   return { generated_at: date(until), agents: [{ agent_id: agent, title: agent, status: "running" }], computed_agents: [], flow_instances: [], flow_steps: [], flows: [], latest_events: [], user_questions: [],

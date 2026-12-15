@@ -2,6 +2,21 @@ export type ActivitySource = "codex" | "codex-cli" | "pi" | "openchamber" | "con
 export type ActivityState = "working" | "waiting" | "queued" | "completed" | "stopped" | "failed" | "unknown";
 export type SourceSignal = "connected" | "local" | "unavailable";
 
+// These are display-only. They never carry an answer capability or a worker request ID.
+export interface NativeQuestion {
+  prompt?: string;
+  options?: { label: string; description?: string }[];
+}
+
+export interface NativeQuestionGroup {
+  activityId: string;
+  agentId?: string;
+  source: "codex" | "codex-cli";
+  name: string;
+  project: string;
+  questions: NativeQuestion[];
+}
+
 export interface ActivityItem {
   id: string;
   parentId?: string;

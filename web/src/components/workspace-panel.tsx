@@ -24,7 +24,7 @@ import {
   ScrollText
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { artifactImageUrl, fetchAgentLog, fetchAgentMessages } from "@/lib/api";
+import { artifactImageUrl, fetchAgentLog, fetchAgentMessages, useNativeQuestions } from "@/lib/api";
 import { compactId, formatDateTime, safeJson } from "@/lib/format";
 import { agentFlowSteps, artifactReferencesFlowStep, eventReferencesFlowStep, flowStepOrdinal } from "@/lib/flow-steps";
 import { buildFlowEvidenceView } from "@/lib/flow-evidence";
@@ -64,6 +64,9 @@ export function WorkspacePanel({
   const [tab, setTab] = useState<Tab>("chat");
   const agent = snapshot.agents.find((candidate) => candidate.agent_id === selectedAgentId) ?? snapshot.agents[0] ?? null;
   const agentId = agent?.agent_id ?? null;
+  const native = useNativeQuestions(tab === "chat" && !!agent?.backend.startsWith("codex-"))?.filter(group =>
+    group.agentId === agentId || group.activityId === "codex:" + agent?.backend_handle?.thread_id);
+  const requests = (snapshot.user_questions ?? []).filter(question => question.agent_id === agentId);
   const flowSteps = agentFlowSteps(snapshot, agentId);
   const selectedStep =
     flowSteps.find((step) => step.step_instance_id === selectedStepInstanceId) ?? flowSteps[0] ?? null;
@@ -135,8 +138,8 @@ export function WorkspacePanel({
         </div>
       ) : null}
       {visibleEvidence?.available ? <div className="shrink-0 px-3 py-2"><FlowEvidenceDetails view={visibleEvidence} /></div> : null}
-      {tab === "chat" && (snapshot.user_questions ?? []).some(question => question.agent_id === agentId) ? (
-        <div className="chat-questions"><QuestionCards requests={(snapshot.user_questions ?? []).filter(question => question.agent_id === agentId)} /></div>
+      {tab === "chat" && (requests.length || native?.length) ? (
+        <div className="chat-questions"><QuestionCards requests={requests} native={native} /></div>
       ) : null}
       <div className="min-h-0 flex-1">
         {tab === "chat" ? (

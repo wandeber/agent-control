@@ -9,7 +9,7 @@ import { codexActiveGoalItems, codexActivity } from "./codex.js";
 import { label, recentSignal, record, type Observation } from "./local.js";
 import { openChamberActivity, openCodeQuestionAgents } from "./openchamber.js";
 import { piActivity, piMessages } from "./pi.js";
-import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivitySnapshot, type ActivitySource, type ActivityState } from "./types.js";
+import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivitySnapshot, type ActivitySource, type ActivityState, type NativeQuestionGroup } from "./types.js";
 
 function controllerState(status: string, updated: number, now: number): ActivityState {
   switch (status) {
@@ -107,6 +107,7 @@ function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<stri
       candidate.parentId = previous.parentId;
       candidate.goalActive = previous.goalActive;
       candidate.questionPending = previous.questionPending;
+      candidate.nativeQuestions = previous.nativeQuestions;
       candidate.messages ??= previous.messages;
       candidate.model ??= previous.model;
       candidate.directory ||= previous.directory;
@@ -210,6 +211,17 @@ export class ActivityMonitor {
     return read?.(before, includeTools) ?? { messages: [] };
   }
 
+  async nativeQuestions(activityId?: string): Promise<NativeQuestionGroup[]> {
+    const snapshot = await this.snapshot();
+    const result: NativeQuestionGroup[] = [];
+    for (const { id, agentId, source, name, project, questionPending } of snapshot.items) {
+      if (!questionPending || (activityId && id !== activityId) || (source !== "codex" && source !== "codex-cli")) continue;
+      const questions = this.observed.get(false)?.get(id)?.nativeQuestions;
+      if (questions?.length) result.push({ activityId: id, agentId, source, name, project, questions });
+    }
+    return result;
+  }
+
   private async collect(all: boolean): Promise<ActivitySnapshot> {
     const now = Date.now(), since = all ? 0 : now - 7 * 86400_000;
     const sources: ActivitySnapshot["sources"] = {
@@ -248,7 +260,7 @@ export class ActivityMonitor {
     }
     const snapshot: ActivitySnapshot = { items: [], observedAt: now, sources };
     const projects = activityProjects(items.values());
-    for (const { messages, directory, deliveries: controllerDeliveries, ...item } of items.values()) {
+    for (const { messages, directory, deliveries: controllerDeliveries, nativeQuestions, ...item } of items.values()) {
       if (controllerDeliveries) deliveries.push(...controllerDeliveries);
       if (item.parentId === item.id || !items.has(item.parentId ?? "")) delete item.parentId;
       if (messages) {

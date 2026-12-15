@@ -50,7 +50,18 @@ function codexUserMessage(item) {
             return kinds[index] === "user.text";
         return !INTERNAL_USER_TEXT.test(part.text);
     }) : typeof item.content === "string" && !INTERNAL_USER_TEXT.test(item.content) ? item.content : [];
-    return publicMessage("user", content);
+    const visible = publicMessage("user", content);
+    const reply = visible[0]?.text.trim().match(/^<send_user_message_question_reply>([\s\S]+)<\/send_user_message_question_reply>$/);
+    if (reply) {
+        try {
+            const entries = JSON.parse(reply[1]);
+            if (Array.isArray(entries) && entries.length && entries.every(entry => typeof entry?.questionItemId === "string" && typeof entry.answer === "string")) {
+                return publicMessage("user", entries.map(entry => entry.answer).join("\n"));
+            }
+        }
+        catch { /* Leave ordinary user text untouched. */ }
+    }
+    return visible;
 }
 function nativeTool(type, item, id) {
     const tool = { status: item.status, exitCode: item.exitCode, error: item.error };
@@ -95,7 +106,7 @@ function rolloutTool(item, id) {
             input: item.revised_prompt }, id);
     }
 }
-function messages(history, home, thread, before, includeTools = false) {
+function messages(history, home, thread, pending, before, includeTools = false) {
     if (history) {
         let db;
         try {
@@ -109,8 +120,12 @@ function messages(history, home, thread, before, includeTools = false) {
                     const item = jsonRecord(row.item_json);
                     if (!item || !isPublic(item))
                         return [];
-                    if (row.item_type === "agentMessage")
+                    if (row.item_type === "agentMessage") {
+                        // Desktop also emits a Markdown copy. Show it as history once the card is gone.
+                        if (item.delivery === "async" && pending.some(input => input.callId === item.id))
+                            return [];
                         return publicMessage("assistant", item.text, item.phase);
+                    }
                     if (row.item_type === "userMessage")
                         return codexUserMessage(item);
                     const tool = nativeTool(row.item_type, item, typeof item.id === "string" && item.id ? item.id : `item:${row.rollout_ordinal}`);
@@ -140,12 +155,37 @@ function messages(history, home, thread, before, includeTools = false) {
     });
     return { before: page.before, messages: includeTools ? mergeActivityTools(messages) : messages };
 }
-function tailState(home, thread, now, fallback) {
+function questionText(value) {
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+// An empty entry represents a confirmed prompt whose contents are unavailable.
+// Never use the surrounding assistant text or arbitrary tool arguments as a label.
+function displayQuestion(value, delivery) {
+    const question = record(value);
+    if (!question || !isPublic(question) || question.isSecret || question.is_secret)
+        return {};
+    const prompt = questionText(delivery === "async" ? question.title : question.question);
+    if (!prompt)
+        return {};
+    const options = Array.isArray(question.options) ? question.options.flatMap(value => {
+        const option = record(value);
+        if (option && (!isPublic(option) || option.isSecret))
+            return [];
+        const label = questionText(option ? option.label : value);
+        return label ? [{ label, description: questionText(option?.description) }] : [];
+    }) : [];
+    return options.length ? { prompt, options } : { prompt };
+}
+function tailState(home, thread, now, fallback, turn) {
     if (!existsSync(thread.rollout_path) || !belongsToThread(thread.rollout_path, home, thread.id))
         return fallback;
     try {
         const resolved = new Set();
-        for (const row of sessionTail(join(home, "sessions"), thread.rollout_path).rows.reverse()) {
+        const rows = sessionTail(join(home, "sessions"), thread.rollout_path).rows.reverse();
+        const start = rows.find(row => row.type === "event_msg" && row.payload?.type === "task_started")?.payload;
+        if (turn?.turn_id && start?.turn_id && turn.turn_id !== start.turn_id)
+            return fallback;
+        for (const row of rows) {
             const item = row.payload;
             if (!item)
                 continue;
@@ -162,7 +202,13 @@ function tailState(home, thread, now, fallback) {
             if (item.type === "function_call_output" || item.type === "custom_tool_call_output")
                 resolved.add(item.call_id);
             if (item.type === "function_call" && isWait(item.name, item.namespace) && !resolved.has(item.call_id)) {
-                return item.name === "request_user_input" ? "question" : "waiting";
+                if (item.name !== "request_user_input")
+                    return "waiting";
+                if (!start || !item.call_id || !isPublic(item))
+                    return [{}];
+                const args = typeof item.arguments === "string" ? jsonRecord(item.arguments) : record(item.arguments);
+                return args && isPublic(args) && Array.isArray(args.questions) && args.questions.length
+                    ? args.questions.map(value => displayQuestion(value, "blocking")) : [{}];
             }
         }
     }
@@ -171,7 +217,8 @@ function tailState(home, thread, now, fallback) {
 }
 function turnReader(db) {
     try {
-        return db?.prepare(`select status, started_at, completed_at, rollout_ordinal from thread_turns
+        const hasId = db?.prepare("select 1 from pragma_table_info('thread_turns') where name='turn_id'").get();
+        return db?.prepare(`select status, started_at, completed_at, rollout_ordinal${hasId ? ",turn_id" : ""} from thread_turns
       where thread_id = ? order by rollout_ordinal desc limit 1`);
     }
     catch {
@@ -184,15 +231,16 @@ function questionReader(db) {
     if (!db)
         return;
     try {
-        const questions = db.prepare(`select item_id, json_array_length(item_json,'$.questions') as total
-      from thread_items where thread_id=? and rollout_ordinal>=? and item_type='agentMessage'
-      and json_extract(item_json,'$.delivery')='async' and json_array_length(item_json,'$.questions')>0`);
+        const hasId = db.prepare("select 1 from pragma_table_info('thread_items') where name='turn_id'").get();
+        const scope = "thread_id=? and rollout_ordinal>=?" + (hasId ? " and (? is null or turn_id=?)" : "");
+        const questions = db.prepare(`select item_id, item_json from thread_items where ${scope} and item_type='agentMessage'
+      and json_extract(item_json,'$.delivery')='async' and json_array_length(item_json,'$.questions')>0 order by rollout_ordinal`);
         const open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>";
-        // Keep question text and answers in SQLite. An ordinary message cannot
+        // Keep answers in SQLite. An ordinary message cannot
         // acknowledge a question, including when it quotes part of the envelope.
         const replies = db.prepare(`with messages as (
         select trim(json_extract(item_json,'$.content[0].text'),char(9,10,13,32)) as body
-        from thread_items where thread_id=? and rollout_ordinal>=? and item_type='userMessage'
+        from thread_items where ${scope} and item_type='userMessage'
       ), envelopes as (
         select substr(body,${open.length + 1},length(body)-${open.length + close.length}) as payload
         from messages where body glob '${open}*${close}'
@@ -200,21 +248,28 @@ function questionReader(db) {
       select json_extract(answer.value,'$.questionItemId') as id
       from envelopes, json_each(case when json_valid(payload) then payload end) answer
       where answer.type='object'`).pluck();
-        return (thread, start) => {
+        return (thread, turn) => {
             try {
-                const calls = questions.all(thread, start);
+                const params = [thread, turn.rollout_ordinal, ...(hasId ? [turn.turn_id ?? null, turn.turn_id ?? null] : [])];
+                const calls = questions.all(...params);
                 if (!calls.length)
-                    return false;
-                const answered = new Set(replies.all(thread, start));
+                    return [];
+                const answered = new Set(replies.all(...params));
+                const pending = [];
                 for (const call of calls) {
-                    for (let index = 0; index < call.total; index++) {
-                        if (!answered.has(JSON.stringify(["request_user_input_async", call.item_id, index])))
-                            return true;
+                    const item = jsonRecord(call.item_json);
+                    if (!item || !Array.isArray(item.questions) || !call.item_id)
+                        continue;
+                    for (const [index, question] of item.questions.entries()) {
+                        if (answered.has(JSON.stringify(["request_user_input_async", call.item_id, index])))
+                            continue;
+                        pending.push({ callId: call.item_id, question: isPublic(item) ? displayQuestion(question, "async") : {} });
                     }
                 }
+                return pending;
             }
             catch { /* An incomplete projection is not a request for input. */ }
-            return false;
+            return [];
         };
     }
     catch {
@@ -263,19 +318,22 @@ export function codexActivity(now, since, registered) {
             const updatedAt = Math.max(thread.updated_at, turn?.completed_at ?? 0, turn?.started_at ?? 0) * 1000;
             let state = turn?.status === "completed" ? "completed" : turn?.status === "failed" ? "failed"
                 : turn?.status === "interrupted" ? "stopped" : "unknown";
-            let questionPending = turn?.status === "inProgress" && pendingQuestion?.(thread.id, turn.rollout_ordinal);
+            const pending = turn?.status === "inProgress" ? pendingQuestion?.(thread.id, turn) ?? [] : [];
+            let nativeQuestions = pending.map(input => input.question);
             if (turn?.status === "inProgress" || !turn) {
                 const signal = recentSignal(updatedAt, now);
                 if (turn || signal === "working" || (!lastTurn && updatedAt >= now - 7 * 86400_000)) {
-                    const tail = tailState(home, thread, now, turn ? signal : "unknown");
-                    if (tail === "question")
-                        questionPending = true;
-                    if (tail === "completed" || tail === "stopped")
-                        questionPending = false;
-                    if (tail === "question")
+                    const tail = tailState(home, thread, now, turn ? signal : "unknown", turn);
+                    if (Array.isArray(tail)) {
+                        nativeQuestions.push(...tail);
                         state = "waiting";
-                    else if (!turn || signal === "working")
-                        state = tail;
+                    }
+                    else {
+                        if (tail === "completed" || tail === "stopped")
+                            nativeQuestions = [];
+                        if (!turn || signal === "working")
+                            state = tail;
+                    }
                 }
             }
             const item = {
@@ -283,8 +341,8 @@ export function codexActivity(now, since, registered) {
                 name: label(thread.name) || label(thread.agent_path && basename(thread.agent_path).replaceAll("_", " "))
                     || label(thread.agent_nickname) || defaultAgentName(thread.id),
                 directory: thread.cwd, model: label(thread.model) || undefined, state, updatedAt,
-                questionPending: questionPending || undefined,
-                messages: (before, includeTools) => messages(history, home, thread, before, includeTools)
+                questionPending: nativeQuestions?.length ? true : undefined, nativeQuestions,
+                messages: (before, includeTools) => messages(history, home, thread, nativeQuestions.length ? pending : [], before, includeTools)
             };
             items.set(thread.id, item);
             if (parent) {

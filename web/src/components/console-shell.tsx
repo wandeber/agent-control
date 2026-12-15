@@ -2,7 +2,7 @@
 
 import { Bot, Clock3, Info, PanelBottom, Workflow, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { useSnapshotStream } from "@/lib/api";
+import { useNativeQuestions, useSnapshotStream } from "@/lib/api";
 import { runSelectionKey } from "@/lib/run-selection";
 import { focusedAgentId } from "@/lib/graph";
 import { latestAgentFlowStep } from "@/lib/flow-steps";
@@ -57,6 +57,7 @@ export function ConsoleShell({ onOpenConversation }: { onOpenConversation: () =>
   const [graphMode, setGraphMode] = useState<GraphMode>("flow");
   const [layout, setLayout] = useState<ConsoleLayoutState>(DEFAULT_LAYOUT);
   const [questionsExpanded, setQuestionsExpanded] = useState(true);
+  const native = useNativeQuestions();
   const [layoutHydrated, setLayoutHydrated] = useState(false);
   const [narrowViewport, setNarrowViewport] = useState(false);
   const [renderedBottomPanel, setRenderedBottomPanel] = useState<BottomPanel>("agent");
@@ -304,16 +305,16 @@ export function ConsoleShell({ onOpenConversation }: { onOpenConversation: () =>
       data-thread-open={threadOpen ? "true" : "false"}
       style={shellStyle}
     >
-      {snapshot ? <QuestionInbox requests={snapshot.user_questions ?? []} expanded={questionsExpanded} onExpandedChange={setQuestionsExpanded} onSelectAgent={question => {
-        if (question.run_id !== snapshot.selected_run_id) { selectionRunRef.current = question.run_id; selectRun(question.run_id); }
+      <QuestionInbox requests={snapshot?.user_questions ?? []} native={native} expanded={questionsExpanded} onExpandedChange={setQuestionsExpanded} onSelectAgent={question => {
+        if (question.run_id !== snapshot?.selected_run_id) { selectionRunRef.current = question.run_id; selectRun(question.run_id); }
         setSelectedAgentId(question.agent_id); setAgentSelectionPinned(true); setGraphMode("agents");
-      }} /> : null}
+      }} />
       <div className="console-top">
         <TopBar
           connection={agentError ? "offline" : connection}
           inspectorOpen={bottomPanel === "agent"}
           onOpenAgent={() => toggleBottomPanel("agent")}
-          onOpenQuestions={!questionsExpanded && snapshot?.user_questions?.some(question => question.state === "pending") ? () => setQuestionsExpanded(true) : undefined}
+          onOpenQuestions={!questionsExpanded && (native?.length || snapshot?.user_questions?.some(question => question.state === "pending")) ? () => setQuestionsExpanded(true) : undefined}
           onOpenRuns={toggleRunsPanel}
           run={selectedRun}
           selectionTitle={multipleRuns ? selectionTitle : undefined}
