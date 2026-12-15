@@ -1896,3 +1896,8 @@ select {
 
 .question-inbox-heading > button { flex: none; padding: 2px; border-radius: 4px; }
 .question-inbox-heading > button:focus-visible { outline: 2px solid currentColor; }
+
+/* Keep the focused control available to assistive technology while the mouse is in use. */
+html:not([data-keyboard]) :is(button, [role="button"], summary, a):focus {
+  outline: none !important;
+}

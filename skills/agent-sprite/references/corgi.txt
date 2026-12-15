@@ -1,0 +1,43 @@
+Create one transparent 8-bit RGBA game sprite sheet for Agent Control Office. The canvas is 1024 × 1536 pixels with exactly four columns and six rows of 256 × 256 cells. Each cell has one full-body drawing of the same original plump golden corgi puppy with huge ears, a white muzzle, teal collar, dark chocolate outline, buttery tan fur, and broad pixel clusters that read at 56 pixels.
+
+Keep the camera, scale, palette, and outline weight constant. The center of mass sits near the middle of the cell and the planted paws sit around 224 pixels from the top of each standing cell. Keep a clean alpha gutter around the ears, feet, tail, mug, and keyboard, all inside their own cells. Use true transparency throughout. Leave out words, labels, borders, gridlines, scenery, background, and cast shadows.
+
+Draw the poses in this exact order, left to right within each row.
+
+Row 1
+1. Seated at a small navy keyboard, left paw lifted and right paw on a key.
+2. Same seat and keyboard position, right paw lifted and left paw on a key.
+3. Ears perked, looking upward as if listening.
+4. Same seated body, attentive head tilted slightly to the side.
+
+Row 2
+1. Upright with all paws visible, neutral posture.
+2. Upright, weight subtly shifted with a blink.
+3. Front paws raised and a wide smile.
+4. Front paws still raised, happier head lift and one tiny gold sparkle.
+
+Row 3
+1. Lying down with head up, relaxed eyes open.
+2. Head and ears lowered to rest, eyes shut.
+3. Worried face and drooping ears.
+4. Same worried posture, ears a little lower and a small blue bead of sweat.
+
+Row 4
+1. Puzzled, head at an angle and one ear cocked.
+2. Puzzled, head straightens and nose rises to sniff.
+3. Curled up for a nap, tail tucked.
+4. Same nap with a small breath and tail shift.
+
+Row 5
+1. Right-facing walk, near front and far rear paws on the ground, alternate paws forward.
+2. Right-facing passing pose, weight rolling onto the front supporting paw, alternate paws clear of the floor. Keep the head level, ears perked and eyes looking right. This pose also serves as the listening pose for face-to-face conversations.
+3. Right-facing walk, far front and near rear paws on the ground, opposite limbs forward.
+4. Right-facing passing pose, weight rolling onto the other front paw, alternate paws clear of the floor.
+
+Row 6
+1. Right-facing three-quarter pose, seated upright holding a peach ceramic mug low in one front paw. Show the gripping paw, handle, dark rim, and a short wisp of steam. Keep the muzzle and both eyes visible.
+2. Same posture and grip, elbow bends and lifts the mug halfway toward the muzzle. Leave a visible gap below the chin.
+3. The near edge of the rim touches the lower muzzle. Tilt the mug clearly, keep the same paw around the handle, close the eyes slightly, and tip back the head. Keep the seated paws on their baseline.
+4. The mug is low again, the corgi relaxes, and steam drifts above the visible rim. Keep the grip and base pose close to column 1.
+
+Check that all 24 crops work individually. Play the walk as 1, 2, 3, 4 and the drink as 1, 2, 3, 2, 4, 1 at thumbnail size. The feet should stay anchored, the paw should stay on the handle, and the rim should visibly meet the muzzle. Save a single PNG up to 2 MiB.

@@ -1,0 +1,72 @@
+.door {
+  position: absolute;
+  left: 56.5%;
+  top: calc(var(--wall-height, 105px) * .04);
+  width: 22.4%;
+  height: calc(var(--wall-height, 105px) * .96);
+  margin-left: -11.2%;
+  pointer-events: none;
+  /* Keep the panels and hall on separate layers, with the traveler in between. */
+}
+.door > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.door .panels {
+  position: absolute;
+  inset: 16% auto auto 11.9%;
+  z-index: 2;
+  width: 76.2%;
+  height: 81%;
+}
+.door::after {
+  content: "";
+  position: absolute;
+  inset: 100% -12% auto;
+  height: 50%;
+  background: linear-gradient(#ffce78b0, #ffae523a 60%, transparent);
+  clip-path: polygon(19% 0, 81% 0, 100% 100%, 0 100%);
+  opacity: 0;
+  transition: opacity .25s steps(6, end);
+}
+.light { fill: #f0ad72; }
+.left, .right { transition: transform .3s steps(10, end); }
+[data-office-scene]:has([data-door-open]) .left { transform: translateX(-50%); }
+[data-office-scene]:has([data-door-open]) .right { transform: translateX(50%); }
+[data-office-scene]:has([data-door-open]) .light { fill: #9ffad1; }
+[data-office-scene]:has([data-door-open]) .door::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .door::after, .left, .right { transition: none; }
+}
+
+.enter {
+  position: absolute;
+  z-index: 4;
+  inset: 12% 9% 0;
+  pointer-events: auto;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+}
+.enter span {
+  display: grid;
+  place-items: center;
+  color: #fff3cc;
+  background: #422e3b;
+  border: 2px solid #ffdc8a;
+  border-radius: 50%;
+  font: 700 17px/1 monospace;
+  width: 23px;
+  height: 23px;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity .12s, transform .15s;
+}
+.enter:hover span, :global(html[data-keyboard]) .enter:focus-visible span { opacity: 1; transform: translateY(0); }
+:global(html[data-keyboard]) .enter:focus-visible { box-shadow: inset 0 0 0 2px #ffdb8d; }
+.door:has(.enter:hover) .light { fill: #91ffd3; }

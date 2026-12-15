@@ -46,6 +46,8 @@ The plugin also ships Agent Control skills:
 - `flow-configurator` for setting backend/model environment overrides
 - `flow-runner` for launching, resuming, and inspecting flows
 - `configured-agents` for discovering, configuring, and invoking reusable agents with saved models and capabilities
+- [agent-office](skills/agent-office/SKILL.md) for assigning work, reading results and communicating with project teams from a Codex thread
+- [agent-sprite](skills/agent-sprite/SKILL.md) for generating and applying animated characters to saved definitions
 - `converse-with-task` for finding an existing project task, exchanging a requested message, and following its response through Agent Control or native Codex
 
 The controller does not plan, review, or decide semantic quality. It registers
@@ -66,7 +68,8 @@ Each definition has its own name, description, developer instructions, Codex
 model/provider/reasoning selection, and ordered plugins, standalone skills, and
 standalone MCP servers. Open Settings from any console screen, or use
 `open_agent_control_console({ screen: "agents", repo_dir: "/absolute/project" })`.
-The default screen remains Subagents.
+The integrated panel defaults to Subagents. The standalone browser with no
+selected run defaults to Activity.
 
 Catalog rows show a name and one truncated description line; agents also show
 their model and reasoning beside the name. Agent rows have no reorder controls.
@@ -408,7 +411,8 @@ worker selection, and only one is mounted at a time. The full console's Chat
 tab uses the same rich conversation view as Subagents while retaining its
 Events, Artifacts, and Logs tabs.
 
-Browser URLs can select `#/subagents` or `#/console`. Fragment navigation also
+The browser opens `#/office` by default when no run or screen is specified.
+Browser URLs can also select `#/activity`, `#/subagents` or `#/console`. Fragment navigation also
 works inside the single embedded Codex resource without reloading the app or
 requesting another panel. Client library imports are eagerly bundled so chat
 diagrams and graph layout do not require an external asset server.
@@ -469,11 +473,255 @@ new run, paints all seven steps/workers/reports as they advance, and reaches
 the final transition. Also verify the visible Codex wakeup separately; the
 headless/web tests in this repository cannot prove host-side task repainting.
 
-Start the full console with:
+### Local activity monitor
+
+Open **Activity** in the browser or use the **Activity** shortcut in the
+integrated panel to launch the global view. It shows local Codex, Codex CLI,
+Pi and OpenChamber sessions across projects, including work started outside
+Agent Control. Native session IDs and registered worker IDs tie a session to
+one row. Expand a row to follow its children. The tree uses recorded parent
+links, so work without a known parent appears on its own.
+
+The typing animation indicates a working session. Waiting, queued, completed,
+stopped, failed and unknown sessions have distinct labels. **Focus mode** keeps
+active groups in view and folds earlier work. Filter by source, status, project,
+model or name. The default window covers seven days plus relevant ancestors.
+**All history** includes older indexed sessions. Select a row to read available
+user and assistant messages and load earlier pages. Commentary stays in
+sequence. Consecutive tools fold into one expandable row, with the arguments,
+status and result available when the source provides them. The Activity API
+returns text by default and includes bounded tool records with `tools=1`.
+Private reasoning is excluded. Registered workers also link to their run
+conversations, where pending approvals remain visible.
+
+The browser polls the local read-only activity endpoint every 2.5 seconds
+(six seconds with all history). It does not start, resume or attach workers.
+It reads the Codex thread and turn indexes under `CODEX_HOME`, Pi session
+files under `PI_CODING_AGENT_SESSION_DIR` or the Pi session directory, and
+Agent Control's own records. An unfinished turn inferred from local events
+loses its working indicator after five minutes without a fresh signal.
+**No signal** means that the monitor cannot establish the current state.
+
+OpenChamber reports active sessions, forms and permission requests through
+its local API on port `57123`. Set `AGENT_CONTROL_OPENCHAMBER_PORT` to change
+the port or use `0` for local history only. OpenChamber shares the OpenCode
+database, so this source can also show sessions from other OpenCode clients.
+`AGENT_CONTROL_OPENCODE_DB` overrides the default
+`$XDG_DATA_HOME/opencode/opencode.db` (normally
+`~/.local/share/opencode/opencode.db`). Local indexes can remain available
+when the app is closed. The metadata and on-demand messages are available
+only to the configured localhost browser origin.
+
+### Chat and dictation
+
+Choose **New chat** in Activity or Offices, or click a room's door. Select
+**Codex CLI**, **Pi** or **OpenChamber**, then choose the project and a model
+from that harness. **Other folder…** accepts an absolute local path. An agent
+name is optional. When left blank, Agent Control picks a name from its roster.
+Codex CLI and Pi start with read-only project access unless
+you choose **Workspace write**. OpenChamber uses its own permissions.
+
+A department door uses the company's project. The new session joins that
+room as a guest. It leaves the reusable team, assignment schedule and saved
+agent definitions unchanged. Use **Open chat** after sending, or select the
+character. The main **New chat** button starts an independent conversation
+in General. No company setup is required.
+
+The browser checks reply support on opening a conversation and checks again
+before sending. Enter sends and Shift+Enter inserts a newline. Drafts stay
+in memory per conversation. A rejected send leaves the text editable.
+
+- Chats created here in Codex CLI can choose a model within the same
+  provider on a later turn. Managed workers use their existing queues.
+  Configured agents and managed Pi sessions keep their saved model.
+- An independent CLI thread can resume when its identity, completed turn,
+  writer availability and permissions can be verified. Codex Desktop can
+  accept a turn only when the owning local app server reports that the exact
+  thread is idle and accepts direct input. Other threads show a reason for
+  read-only access. Agent Control never edits the history to simulate a turn.
+- For a standalone Pi session on macOS, close interactive Pi first. Replies
+  reopen its exact session in a text-only sandbox. Start a managed Pi chat
+  for tool use.
+- OpenChamber v2 exposes models and variants through its local server.
+  Wait for the current turn to finish before changing the session's model.
+
+Select the microphone and then **Finish dictation** to insert editable text
+at the cursor. Cancel discards the recording. Only sending the message
+submits the text to the agent. Recordings are limited to five minutes and
+16 MiB. Both modes use FFmpeg 6.1 or later for decoding.
+
+**Built in** uses Qwen3-ASR-0.6B on Apple silicon. Install `uv` and FFmpeg.
+The packaged MLX worker downloads pinned dependencies and model weights
+(1.88 GB for the weights) on first use into the Agent Control home under
+`dictation/`. The server shares a worker across chats and unloads it after
+two idle minutes. Cached inference needs no separate transcription server.
+
+To reuse an existing model, choose **Dictation settings** next to the
+microphone, select **Shared server**, and enter a model ID and a local
+OpenAI-compatible HTTP endpoint ending in `/v1/audio/transcriptions`.
+This optional mode sends a mono WAV to that loopback service and skips
+loading the built-in model. The browser remembers the setting for this
+console origin. Redirects and URLs with credentials or query strings are
+rejected.
+
+### Project offices
+
+Open **Offices** (`#/office`) to see **Company → All projects** immediately.
+Its shared room, **General**, shows standalone Codex, Codex CLI, Pi,
+OpenChamber and Agent Control sessions, including their subagents. A worker
+assigned to a project company and its descendants stay in that company.
+Separate invocations of the same agent definition can still appear in General.
+
+The room shows all ongoing work, including queued sessions, requests for
+input and the parents of active subagents. A finished session stays at its
+desk for six seconds and can be seen at the coffee machine until ten minutes
+after its last update. Select **Sessions** or the room sign to search the
+last seven days, expand a team or load the full history. Opening the room
+does not launch workers, create a company or resume a conversation.
+
+In Company, **Building** shows one window per project on the floor. Select
+a window or a project in the company menu to focus on it. **All projects**
+returns to the shared room. Sessions share a window when they use the same
+working directory. If two folders share a name, their labels include the
+parent folder. The selected folder stays the same when you load older history.
+Project companies use the full folder path for assignments.
+
+To keep a reusable team, choose **New company**, select an existing project
+folder, and name its departments. Give each team
+a goal and choose its lead, marked with a crown. Use saved agents or create
+a reusable definition directly in the editor. **Duplicate** copies the
+organization to another project with independent assignments, sessions and
+channels. Both projects refer to the same saved definitions and artwork.
+Select the company name to switch projects, manage the team, add a department
+or see the assignment history. The menu at the top left opens the other
+Agent Control screens.
+
+Select **Building** or press **−** to see a window for each department.
+Warm light means that at least one member or subagent is working. A **?**
+indicates that someone needs input, even if a teammate is still working.
+Select a window to enter that room. **Offices**, **+** and pinch gestures
+also switch views. Companies with seven or more departments first open
+on the building. The browser remembers the last view per company.
+
+Use **Assign work** for one or more departments. Select a department sign
+for **Assign goal**, its team channel, members, history and editing.
+Each department accepts one active assignment. Its lead can handle the task
+alone or delegate to selected team members and then review the results.
+Manual selection uses the saved stages. Members at the same stage work in
+parallel and later stages receive the earlier public results. Assign separate
+responsibilities when granting write access to the same project directory.
+**Stop assignment** in the department menu requests interruption and
+prevents later stages from starting.
+
+Assignments use configured Pi or Codex workers. Each seat can continue its
+completed conversation in that project. **Start fresh sessions** creates new
+worker conversations while preserving the department and its channels.
+Changes to the execution configuration or access level can require a fresh
+session. The provider controls context compaction, caching and cost.
+
+The floor follows reported worker status. A character types at its desk,
+waits there for input and takes a break after a short completion pause.
+On a break, characters can take a walk, sit on the sofa, or pick up a mug
+at the machine and return it there. These activities are randomized visual
+cues. They do not start a worker or indicate that its context is cached.
+Hover over a resting character or tab to it to see its name and model.
+New arrivals and departing members walk through the door. Each desk stays in
+place during breaks and visits, then folds away when its owner leaves the
+office. Subagents use an amber robot with a single lens and work at laptops
+on trestle desks. All characters keep the same
+scale at work, on the move and at the coffee machine. Nameplates show the
+model when known. Select a character to open its conversation.
+The department sign also opens the full hierarchy of subagents. The office
+respects reduced motion. In **Settings → Agents**,
+choose the robot, the [built-in corgi](web/public/characters/corgi.png) or a
+transparent PNG with four columns of square frames. A six-row sheet includes
+a walk cycle and a sip cycle. Four-row sheets still work with the built-in
+motion and cup. The [sprite guide](skills/agent-sprite/SKILL.md) describes
+the poses and includes a prompt for an image generator.
+
+**Channels** collects the company feed, department channels, shared
+conversations and member-to-member messages. Shared channels appear after
+the first post. Select a router to open its department channel. In General,
+the router opens the actual conversations of unassigned agents in the current
+project view. Select an agent in either office to open that conversation in
+the same panel. Use the sidebar to switch conversations or browse the current
+company's channels and direct messages. You can reply when the harness supports it.
+For a direct message in
+the same room the sender walks over to the recipient. A paper plane carries
+messages between departments. A speech bubble marks a group post. Select the
+bubble to open the conversation.
+
+An envelope on a monitor means that the agent still has mail pending.
+It clears when the worker receives the context for a turn. Opening a channel
+or replaying an exchange has no effect on delivery. The indicator tracks
+delivery only. It cannot confirm comprehension or completion of the work.
+
+New native inputs observed after opening Office briefly light up the
+recipient's computer. A resting recipient gets an alert before returning to
+their desk. When the delivery also identifies a sender in the same room, that
+character visits the recipient at their current location and the recipient
+returns after the exchange. Office remembers the delivery ID across refreshes
+in the same tab. The visual effects use identities and timestamps only and
+leave each agent's execution state intact.
+
+Agent Control can confirm Codex Desktop native thread sends from a successful
+tool receipt paired with the recipient's projected delivery item. OpenCode 2
+subagent results are attributed to the child and its verified parent. For
+Agent Control sends from a verified Codex thread to managed Pi, the observed
+start acknowledgement supplies delivery. Codex, OpenCode and standalone Pi
+can also provide a recipient-only notice from a persisted user input. An
+OpenCode dispatch acceptance alone does not establish who delivered a
+message. Manual input, including Computer Use, has no sender character.
+
+Cables stay hidden by default. Choose **Show connections** from the company
+menu to display established shared channels and recent direct messages.
+Select a cable to read its history or use the replay button in **Channels**
+to see an exchange on the floor again.
+
+Workers publish a short line in a public assistant message using `@team`,
+`@company`, `@call[Sound]` for the shared channel with Sound, or
+`@dm[Sound/1]` for the first person in the Sound directory. Office routes a
+direct message to those two members and shows it to the operator. It remains
+in the originating worker's transcript. Treat the local console, database and
+transcripts as trusted operator surfaces. Posts supply context on the next
+turn and can be read during work. They never start a task on their own.
+
+With the local skill installed, ask Codex to use `$agent-office` from any
+operator thread. From this checkout you can also run the following commands.
+
+```bash
+node skills/agent-office/scripts/office.mjs list
+node skills/agent-office/scripts/office.mjs status "$COMPANY_ID"
+node skills/agent-office/scripts/office.mjs channels "$COMPANY_ID"
+node skills/agent-office/scripts/office.mjs --help
+```
+
+Model-facing MCP tools can prepare this same Office layout. Use
+`office_company_list` to resolve IDs and revisions. Use `office_company_create`
+with a local project directory and at least one staffed department. Use
+`office_department_configure` to add a department or patch the named fields of
+an existing department. Both writes use the browser editor's company and
+roster validation and leave existing running assignments under their current
+configuration.
+
+Use the existing `agent_definition_list`, `agent_definition_get`,
+`agent_definition_inventory` and `agent_definition_configure` tools to create
+or edit a saved team member. A minimal create supplies `patch.name`. Omitting
+the harness uses Pi, and a compatible model and effort are selected from the
+inventory when omitted. Explicit capabilities stay scoped to the definition.
+The supported execution harnesses for saved definitions are Pi and Codex.
+Configuration does not launch a worker, and activity discovery continues to
+show external sessions independently. See the [Agent Office helper](skills/agent-office/SKILL.md)
+for use from a local operator thread whose native tool list is older.
+
+### Start the browser console
 
 ```bash
 agentctl web start --port 3766 --api-port 3767
 ```
+
+From a built checkout, run `./mcp/agent-control/bin/agentctl web start --mode static`
+and open `http://localhost:3766/`.
 
 Rebuild the packaged static runtime before starting when developing or
 refreshing a marketplace install:
@@ -486,6 +734,30 @@ The web UI opens at `http://localhost:3766`. The private API/WebSocket surface
 is served on `http://localhost:3767` by default. HTML is served with
 `Cache-Control: no-store` so local console refreshes pick up new plugin
 versions immediately, while hashed static assets are cacheable.
+
+From a local operator thread, use `navigate_agent_control_office` to navigate an
+already-open console. These are the supported arguments:
+
+| View | Example |
+|---|---|
+| Building | `{"view":"building"}` |
+| Department | `{"view":"department","company":"Studio","department":"Audio"}` |
+| Agent conversation | `{"view":"agent_chat","agent":"Ada"}` |
+| Company conversations | `{"view":"company_chat","company":"Studio"}` |
+
+Company, department and agent references accept exact names or IDs. If a
+destination is ambiguous, choose an ID from the returned candidates. Use the
+company ID `company` for General. Building and company conversations use the
+selected workspace when company is omitted.
+
+`reload_agent_control_console` takes no arguments. It fetches the currently
+served page and restores the current screen and Office selection when available.
+If several eligible browser tabs are open, focus the desired tab before issuing
+the command. `applied` means the visible tab confirmed the change. A `queued`
+command can still be applied before it expires. Both tools use private local IPC
+on macOS and Linux and require an updated, connected browser console. The
+[Agent Office helper](skills/agent-office/SKILL.md) can invoke these tools from a
+fresh local MCP client while a host still has an older tool list.
 
 You can also start only the API/WebSocket server for custom tools. It exposes
 compact run snapshots, agent messages, log tails, registered artifact image
@@ -652,6 +924,38 @@ Goal elapsed time is measured from the goal record's `created_at` until a
 terminal goal status update (`complete`, `blocked`, or `cancelled`). Worker and
 phase elapsed times come from Agent Control agent timestamps and lifecycle
 events.
+
+Office avatars show a targeting reticle when an Agent Control goal is active or
+set to continue, or when their own session reports an active native Goal.
+Session observation supports Codex Desktop and CLI, OpenChamber session Goals,
+and OpenCode 2's native `/goal` where their local stores expose the state.
+Standalone Pi and older OpenCode sessions without native Goal metadata use the
+standard face unless an Agent Control goal is registered for the agent.
+
+Office shows a headset and microphone while an existing Codex app-server
+connection observes a live audio conversation. Realtime v1 and v3 starts
+identify audio conversations. The v2 start event does not reliably distinguish
+a call from other realtime modes. A close, error, unload or lost connection
+clears the indicator. Agent Control shares only the thread ID and a
+short-lived presence record between its local processes. The observer opts out
+of realtime audio, transcript and content notifications.
+
+The headset needs an observed start from the server that owns the thread.
+An already-running call without that signal, such as a private Codex Desktop
+connection that Agent Control cannot observe, leaves the headset off. Dictation
+does not activate it. A headset and the Goal reticle can appear together.
+
+Codex Desktop `0.178.0-alpha.5` exposes no supported read-only call snapshot
+by thread. `thread/read` reports thread activity and waiting flags.
+`thread/realtime/list` is persisted history that can contain voice transcript
+fields. `thread/timeline/list` reports the realtime session at a historical
+page boundary. These do not verify a call on an initial or reconnected Office
+view, even for a known thread ID. Late attachment needs the Desktop process
+that owns the call to publish a metadata-only per-thread status together with
+an ordered update stream or a revision that can be reconciled after reconnect.
+See the [installed-version protocol](https://github.com/openai/codex/blob/9776d3c2ab8e0f822058177ea4db70103e76fcd6/codex-rs/app-server-protocol/src/protocol/common.rs#L1222-L1269),
+[realtime history contract](https://github.com/openai/codex/blob/9776d3c2ab8e0f822058177ea4db70103e76fcd6/codex-rs/app-server-protocol/src/protocol/v2/realtime_history.rs#L9-L84)
+and [timeline projection](https://github.com/openai/codex/blob/9776d3c2ab8e0f822058177ea4db70103e76fcd6/codex-rs/thread-store/src/local/thread_history/realtime.rs#L214-L262).
 
 ## Declarative Flows
 

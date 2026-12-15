@@ -48,6 +48,7 @@ import {
   type CapabilityRow
 } from "@/lib/agent-definitions";
 import { AgentDefinitionSaveQueue, flushDeferredAgentSaves, saveDefinitionUpdate, type AgentSaveState } from "@/lib/agent-definition-save-queue";
+import { CharacterPicker } from "./agent-character";
 import { useConsoleSelection } from "./console-selection";
 import { SettingsLayout, type SettingsSection } from "./settings-navigation";
 
@@ -439,6 +440,8 @@ export function AgentsShell({ onNavigate }: { onNavigate: (section: SettingsSect
               updateSelected(agent => setBudget(agent, raw));
             }} /></Field><p>Limits the skill catalog metadata included for this agent. Leave empty to inherit the runtime default.</p></div></details>
           </section>
+
+          <CharacterPicker definitionId={selected.definition_id} />
 
           <section className="agent-capabilities" aria-labelledby="agent-capabilities-heading">
             <div className="agent-section-heading"><div><span className="agents-eyebrow">Capabilities</span><h3 id="agent-capabilities-heading">Available to this agent</h3></div><span className="agent-inventory-meta">{harness?.name ?? selectedHarness} {harness?.runtime.version ?? ""} · {formatRefreshTime(inventory.refreshed_at)}</span></div>

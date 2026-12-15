@@ -1,23 +1,19 @@
 "use client";
 
 import { QuestionCards } from "./user-questions";
-import { mergeToolMessages, permissionsForTool, readToolActivity } from "@/lib/tool-activity";
+import { readToolActivity } from "@/lib/tool-activity";
+import { buildTranscript, runtimeLogBlock, type TranscriptBlock } from "@/lib/chat-transcript";
 import { AgentAccess } from "./agent-access";
-import { PermissionRequests } from "./permission-request";
-import { ToolActivityRow } from "./tool-activity";
+import { Transcript } from "./chat-transcript";
+import { ReplyBox } from "./conversation";
 
 import { agentTokenLabel, agentModelLabel } from "@/lib/agent-presentation";
 import { AgentCostLabel } from "./agent-cost-label";
 
 import { useQuery } from "@tanstack/react-query";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
-import rehypeHighlight from "rehype-highlight";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   ArrowDown,
-  Bot,
-  Braces,
   Clock3,
   FileImage,
   FileText,
@@ -25,11 +21,9 @@ import {
   Image as ImageIcon,
   ListTree,
   MessageSquareText,
-  ScrollText,
-  TerminalSquare,
-  Wrench
+  ScrollText
 } from "lucide-react";
-import { isValidElement, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { artifactImageUrl, fetchAgentLog, fetchAgentMessages } from "@/lib/api";
 import { compactId, formatDateTime, safeJson } from "@/lib/format";
 import { agentFlowSteps, artifactReferencesFlowStep, eventReferencesFlowStep, flowStepOrdinal } from "@/lib/flow-steps";
@@ -171,6 +165,7 @@ export function WorkspacePanel({
           <LogView log={activeLog} />
         )}
       </div>
+      {tab === "chat" && agentId && !shouldTryMcpApp() && <ReplyBox agentId={agentId}/>}
     </section>
   );
 }
@@ -225,33 +220,21 @@ function filterArtifactsForSelection(
 }
 
 function scopeMessagesToStep(messages: AgentMessage[], stepInstanceId: string | null): AgentMessage[] {
-  if (!stepInstanceId) {
-    return messages;
-  }
-  const scoped = messages.filter((message) => messageReferencesFlowStep(message, stepInstanceId));
-  return scoped.length > 0 ? scoped : messages;
+  if (!stepInstanceId) return messages;
+
+  const steps = messages.map(message => messageFlowSteps(message.metadata));
+  if (!steps.some(ids => ids.has(stepInstanceId))) return messages;
+  return messages.filter((_, index) => !steps[index].size || steps[index].has(stepInstanceId));
 }
 
-function messageReferencesFlowStep(message: AgentMessage, stepInstanceId: string): boolean {
-  return unknownRecordContainsStep(message.metadata, stepInstanceId);
-}
-
-function unknownRecordContainsStep(value: unknown, stepInstanceId: string): boolean {
-  if (Array.isArray(value)) {
-    return value.some((item) => unknownRecordContainsStep(item, stepInstanceId));
-  }
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  for (const [key, nested] of Object.entries(value)) {
-    if ((key === "step_instance_id" || key === "stepInstanceId") && nested === stepInstanceId) {
-      return true;
-    }
-    if (unknownRecordContainsStep(nested, stepInstanceId)) {
-      return true;
+function messageFlowSteps(value: unknown, ids = new Set<string>()): Set<string> {
+  if (value && typeof value === "object") {
+    for (const [key, nested] of Object.entries(value)) {
+      if ((key === "step_instance_id" || key === "stepInstanceId") && typeof nested === "string") ids.add(nested);
+      else messageFlowSteps(nested, ids);
     }
   }
-  return false;
+  return ids;
 }
 
 export function ChatView({
@@ -284,28 +267,25 @@ export function ChatView({
   permissions?: PermissionRequest[];
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const previousAgentRef = useRef<string | null>(null);
-  const previousBlockCountRef = useRef(0);
+  const conversation = JSON.stringify([agentId, selectedStep?.step_instance_id]);
+  const previousConversationRef = useRef(conversation);
+  const previousBlocksRef = useRef<TranscriptBlock[]>([]);
   const isAtBottomRef = useRef(true);
   const [windowStart, setWindowStart] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const scopedMessages = scopeMessagesToStep(messages, selectedStep?.step_instance_id ?? null);
-  const normalizedTurns = normalizeMessages(scopedMessages);
-  const messagesAreLogFallback = scopedMessages.length > 0 && scopedMessages.every((message) => message.metadata?.source === "opencode-log-tail");
-  const usingStructuredMessages = normalizedTurns.length > 0 && !messagesAreLogFallback;
-  const logBlocks = log && log.tail ? parseLogTail(log.tail) : [];
-  const blocks = usingStructuredMessages ? normalizedTurns : logBlocks.length > 0 ? logBlocks : normalizedTurns;
-  const agentArtifacts = artifacts;
-  const agentEvents = events.slice(0, 6);
+  const blocks = useMemo(() => {
+    const transcript = buildTranscript(scopeMessagesToStep(messages, selectedStep?.step_instance_id ?? null));
+    return log?.tail && !transcript.some(block => block.kind !== "log") ? [runtimeLogBlock(log.tail)] : transcript;
+  }, [messages, selectedStep?.step_instance_id, log?.tail]);
+  const usingStructuredMessages = blocks.some(block => block.kind !== "log");
   const maxWindowStart = Math.max(0, blocks.length - MAX_VISIBLE_MESSAGES);
   const hasMoreServerHistory = Boolean(onRequestOlder) && messages.length >= requestedLimit && requestedLimit < MAX_AGENT_MESSAGE_LIMIT;
   const visibleStart = Math.min(windowStart, maxWindowStart);
   const visibleBlocks = blocks.slice(visibleStart, visibleStart + MAX_VISIBLE_MESSAGES);
   const hiddenBefore = visibleStart;
   const hiddenAfter = Math.max(0, blocks.length - visibleStart - visibleBlocks.length);
-  const todoItems = extractTodoItems(blocks);
-  const linkedPermissions = new Set(compact ? visibleBlocks.flatMap(turn => turn.parts.flatMap(part => permissionsForTool(part.metadata, permissions).map(request => request.request_id))) : []);
-  const unlinkedPermissions = permissions.filter(request => !linkedPermissions.has(request.request_id) && ["pending", "submitting", "sent"].includes(request.state));
+  const todoItems = useMemo(() => extractTodoItems(blocks), [blocks]);
+  const hasActivePermission = permissions.some(request => ["pending", "submitting", "sent"].includes(request.state));
   const pendingKey = permissions.filter(request => request.state === "pending").map(request => request.request_id).join(":");
 
   const scheduleScrollToBottom = (behavior: ScrollBehavior = "auto") => {
@@ -325,47 +305,45 @@ export function ChatView({
   };
 
   useEffect(() => {
-    const previousAgentId = previousAgentRef.current;
-    const previousBlockCount = previousBlockCountRef.current;
-    const agentChanged = previousAgentId !== agentId;
-    const firstLoad = previousBlockCount === 0 && blocks.length > 0;
-    const historyShrank = blocks.length < previousBlockCount;
-    const newBlocksArrived = blocks.length > previousBlockCount;
+    const previousBlocks = previousBlocksRef.current;
+    const conversationChanged = previousConversationRef.current !== conversation;
+    const firstLoad = previousBlocks.length === 0 && blocks.length > 0;
 
-    if (agentChanged || firstLoad || historyShrank) {
+    if (conversationChanged || firstLoad || (blocks.length < previousBlocks.length && isAtBottomRef.current)) {
       setWindowStart(maxWindowStart);
       isAtBottomRef.current = true;
       setShowScrollToBottom(false);
       scheduleScrollToBottom();
-    } else if (newBlocksArrived && isAtBottomRef.current) {
+    } else if (blocks !== previousBlocks && isAtBottomRef.current) {
       setWindowStart(maxWindowStart);
-      scheduleScrollToBottom("smooth");
+      scheduleScrollToBottom();
     } else if (windowStart > maxWindowStart) {
       setWindowStart(maxWindowStart);
     }
 
-    previousAgentRef.current = agentId;
-    previousBlockCountRef.current = blocks.length;
-  }, [agentId, blocks.length, maxWindowStart, windowStart]);
+    previousConversationRef.current = conversation;
+    previousBlocksRef.current = blocks;
+  }, [conversation, blocks, maxWindowStart, windowStart]);
 
   useEffect(() => {
     if (pendingKey && isAtBottomRef.current) scheduleScrollToBottom();
   }, [pendingKey]);
 
-  if (blocks.length === 0 && error && !unlinkedPermissions.length) {
+  if (blocks.length === 0 && error && !hasActivePermission) {
     // Connection state belongs in the compact header, never over the chat.
     return null;
   }
 
-  if (blocks.length === 0 && loading && !unlinkedPermissions.length) {
+  if (blocks.length === 0 && loading && !hasActivePermission) {
     return <EmptyState detail="Loading messages and runtime output." title="Loading thread" />;
   }
 
-  if (blocks.length === 0 && !unlinkedPermissions.length) {
+  if (blocks.length === 0 && !hasActivePermission) {
     return <EmptyState detail="No messages or log tail are available for this agent yet." title="Quiet thread" />;
   }
 
   const showOlder = () => {
+    isAtBottomRef.current = false;
     if (visibleStart > 0) {
       setWindowStart(Math.max(0, visibleStart - Math.floor(MAX_VISIBLE_MESSAGES * 0.75)));
       return;
@@ -376,7 +354,9 @@ export function ChatView({
   };
 
   const showNewer = () => {
-    setWindowStart(Math.min(maxWindowStart, visibleStart + Math.floor(MAX_VISIBLE_MESSAGES * 0.75)));
+    const start = Math.min(maxWindowStart, visibleStart + Math.floor(MAX_VISIBLE_MESSAGES * 0.75));
+    setWindowStart(start);
+    if (start === maxWindowStart) scheduleScrollToBottom();
   };
 
   const jumpToLatest = () => {
@@ -387,42 +367,34 @@ export function ChatView({
   };
 
   return (
-    <div className="thread-grid h-full min-h-0" data-has-todo={todoItems.length > 0 ? "true" : "false"}>
+    <div className="thread-grid h-full min-h-0" data-compact={compact || undefined} data-has-todo={todoItems.length > 0 ? "true" : "false"}>
       <div
         className="agent-scroll min-h-0 overflow-auto border-r border-black/8 bg-[linear-gradient(180deg,rgba(255,255,255,0.88),rgba(249,250,251,0.72))] p-4"
         onScroll={(event) => {
           const node = event.currentTarget;
           const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= 48;
-          isAtBottomRef.current = atBottom;
-          setShowScrollToBottom(!atBottom && node.scrollHeight > node.clientHeight + 48);
-          if (node.scrollTop < 48) {
-            showOlder();
-          } else if (atBottom) {
-            showNewer();
-          }
+          isAtBottomRef.current = atBottom && hiddenAfter === 0;
+          setShowScrollToBottom(hiddenAfter > 0 || (!atBottom && node.scrollHeight > node.clientHeight + 48));
         }}
         ref={scrollRef}
       >
-        <div className="chat-transcript mx-auto flex w-full flex-col gap-3">
+        <div className="chat-transcript-frame">
           <HistoryWindowControl
             count={hiddenBefore}
             label={hasMoreServerHistory && visibleStart === 0 ? "Load older thread history" : "Show older loaded messages"}
             onClick={showOlder}
             visible={hiddenBefore > 0 || hasMoreServerHistory}
           />
-          {visibleBlocks.map((turn, index) => (
-            <TurnBlock artifacts={artifacts} compact={compact} key={`${turn.id}-${index}`} turn={turn} permissions={permissions} />
-          ))}
+          <Transcript artifacts={artifacts} blocks={visibleBlocks} permissions={permissions} />
           <HistoryWindowControl
             count={hiddenAfter}
             label="Show newer messages"
             onClick={showNewer}
             visible={hiddenAfter > 0}
           />
-          <PermissionRequests requests={unlinkedPermissions} />
         </div>
       </div>
-      {showScrollToBottom ? (
+      {showScrollToBottom || hiddenAfter > 0 ? (
         <button
           aria-label="Jump to latest message"
           className="codex-scroll-to-bottom"
@@ -435,8 +407,8 @@ export function ChatView({
       ) : null}
       {showSidecar ? (
         <ThreadSidecar
-          artifacts={agentArtifacts}
-          events={agentEvents}
+          artifacts={artifacts}
+          events={events.slice(0, 6)}
           loadedCount={blocks.length}
           log={log}
           requestedLimit={requestedLimit}
@@ -476,34 +448,22 @@ function HistoryWindowControl({
   );
 }
 
-interface RenderThreadTurn {
-  id: string;
-  role: string;
-  created_at?: string;
-  parts: RenderMessagePart[];
-}
-
-interface RenderMessagePart {
-  id?: string;
-  role: string;
-  text: string;
-  created_at?: string;
-  metadata?: Record<string, unknown>;
-  kind?: "message" | "tool" | "reasoning" | "log";
-}
-
 interface TodoItem {
   id: string;
   label: string;
   status: "completed" | "active" | "pending";
 }
 
-function extractTodoItems(blocks: RenderThreadTurn[]): TodoItem[] {
+function extractTodoItems(blocks: TranscriptBlock[]): TodoItem[] {
   const items = new Map<string, TodoItem>();
   for (const turn of blocks) {
     for (const part of turn.parts) {
-      const text = part.text;
-      for (const record of todoRecordsFromText(text)) {
+      const records = todoRecordsFromText(part.text);
+      const tool = readToolActivity(part.metadata);
+      if (tool && ["plan", "update_plan", "todo_list", "todowrite"].includes(tool.name)) {
+        collectTodoRecords(tool.input, records);
+      }
+      for (const record of records) {
         const id = record.id || record.label;
         if (id) {
           items.set(id, record);
@@ -608,604 +568,6 @@ function TodoOverlay({ items }: { items: TodoItem[] }) {
   );
 }
 
-function normalizeMessages(messages: AgentMessage[]): RenderThreadTurn[] {
-  const turns: RenderThreadTurn[] = [];
-  const turnIndex = new Map<string, RenderThreadTurn>();
-
-  mergeToolMessages(messages).forEach((message, index) => {
-    const role = normalizeRenderRole(message.role);
-    const part: RenderMessagePart = {
-      id: message.id ?? `message-${index}`,
-      role,
-      text: typeof message.text === "string" ? message.text : safeJson(message),
-      created_at: typeof message.created_at === "string" ? message.created_at : undefined,
-      metadata: message.metadata,
-      kind: inferKind(message)
-    };
-
-    if (part.text.trim().length === 0) {
-      return;
-    }
-
-    const key = messageTurnKey(message, index);
-    const existing = turnIndex.get(key);
-    if (existing) {
-      existing.parts.push(part);
-      existing.created_at = earliestDate(existing.created_at, part.created_at);
-      existing.role = preferredTurnRole(existing.role, part.role);
-      return;
-    }
-
-    const turn: RenderThreadTurn = {
-      id: key,
-      role: part.role,
-      created_at: part.created_at,
-      parts: [part]
-    };
-    turnIndex.set(key, turn);
-    turns.push(turn);
-  });
-
-  return turns;
-}
-
-function messageTurnKey(message: AgentMessage, index: number): string {
-  const metadataMessageId = stringMetadataField(message.metadata, "messageId");
-  const metadataSessionId = stringMetadataField(message.metadata, "sessionId");
-  if (metadataMessageId) {
-    return metadataSessionId ? `${metadataSessionId}:${metadataMessageId}` : metadataMessageId;
-  }
-  return typeof message.id === "string" ? message.id : `message-${index}`;
-}
-
-function stringMetadataField(metadata: Record<string, unknown> | undefined, key: string): string | null {
-  const value = metadata?.[key];
-  return typeof value === "string" && value.trim().length > 0 ? value : null;
-}
-
-function earliestDate(current: string | undefined, candidate: string | undefined): string | undefined {
-  if (!current) return candidate;
-  if (!candidate) return current;
-  return Date.parse(candidate) < Date.parse(current) ? candidate : current;
-}
-
-function preferredTurnRole(current: string, next: string): string {
-  if (current === "tool" && next !== "tool") return next;
-  return current;
-}
-
-function normalizeRenderRole(role: unknown): string {
-  if (role === "user" || role === "assistant" || role === "system" || role === "tool") {
-    return role;
-  }
-  return "assistant";
-}
-
-function inferKind(message: AgentMessage): RenderMessagePart["kind"] {
-  const metadata = message.metadata ?? {};
-  const text = typeof message.text === "string" ? message.text : "";
-  if (metadata.type === "tool" || /tool|function/i.test(String(metadata.kind ?? ""))) return "tool";
-  if (metadata.type === "reasoning" || /reasoning/i.test(String(metadata.kind ?? ""))) return "reasoning";
-  if (/^\s*\{[\s\S]*"tool"/i.test(text)) return "tool";
-  return "message";
-}
-
-function parseLogTail(tail: string): RenderThreadTurn[] {
-  const chunks = tail
-    .split(/\n(?=(?:\\[[0-9:. -]+\\]|INFO|ERROR|WARN|Tool|tool|assistant|user|reasoning))/)
-    .map((chunk) => chunk.trim())
-    .filter(Boolean)
-    .slice(-18);
-  return chunks.map((chunk, index) => {
-    const role = /error|warn/i.test(chunk) ? "system" : /user/i.test(chunk.slice(0, 40)) ? "user" : "assistant";
-    return {
-      id: `log-${index}`,
-      role,
-      parts: [
-        {
-          id: `log-${index}-part`,
-          role,
-          text: chunk,
-          kind: /tool|function|exec|command/i.test(chunk.slice(0, 220))
-            ? "tool"
-            : /reasoning|thought/i.test(chunk.slice(0, 220))
-              ? "reasoning"
-              : "log"
-        }
-      ]
-    };
-  });
-}
-
-function TurnBlock({ artifacts, compact, turn, permissions }: { artifacts: ArtifactRecord[]; compact: boolean; turn: RenderThreadTurn; permissions: PermissionRequest[] }) {
-  if (compact) {
-    return <CodexTurnBlock artifacts={artifacts} turn={turn} permissions={permissions} />;
-  }
-
-  if (turn.role === "user") {
-    return <PromptTurnBlock artifacts={artifacts} turn={turn} />;
-  }
-
-  const onlyPart = turn.parts.length === 1 ? turn.parts[0] : null;
-  const Icon = onlyPart?.kind === "tool" ? Wrench : turn.role === "user" ? TerminalSquare : turn.role === "system" ? Braces : Bot;
-  return (
-    <article className="group/turn flex gap-3 rounded-md px-2 py-2 transition hover:bg-black/[0.025]">
-      <TurnRail icon={Icon} />
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex items-baseline gap-2">
-          <span className="text-xs font-semibold text-ink-900">{roleLabel(turn.role)}</span>
-          {turn.created_at ? <span className="text-[11px] text-ink-300">{formatDateTime(turn.created_at)}</span> : null}
-        </div>
-        <div className="flex flex-col gap-2">
-          {turn.parts.map((part, index) => (
-            <TurnPart artifacts={artifacts} key={`${part.id ?? index}-${index}`} part={part} />
-          ))}
-        </div>
-      </div>
-    </article>
-  );
-}
-
-/**
- * Keep the worker-only surface close to Codex's conversation grammar: prompts
- * are bubbles, assistant prose has no repeated role label, and tools or
- * reasoning are compact disclosure rows.
- */
-function CodexTurnBlock({ artifacts, turn, permissions }: { artifacts: ArtifactRecord[]; turn: RenderThreadTurn; permissions: PermissionRequest[] }) {
-  if (turn.role === "user") {
-    return (
-      <article className="codex-user-turn">
-        <div className="codex-user-bubble">
-          {turn.parts.map((part, index) => (
-            <TurnPart artifacts={artifacts} inverted key={`${part.id ?? index}-${index}`} part={part} />
-          ))}
-        </div>
-      </article>
-    );
-  }
-
-  return (
-    <article className="codex-assistant-turn">
-      {turn.parts.map((part, index) => {
-        const tool = readToolActivity(part.metadata);
-        if (tool) {
-          const requests = permissionsForTool(part.metadata, permissions);
-          const waiting = requests.some(request => ["pending", "submitting", "sent"].includes(request.state));
-          return <div key={tool.call_id}>
-            {!waiting && <ToolActivityRow tool={tool} />}
-            <PermissionRequests requests={requests} />
-          </div>;
-        }
-        const isTool = part.kind === "tool";
-        const isReasoning = part.kind === "reasoning";
-        if (!isTool && !isReasoning) {
-          return <RichText artifacts={artifacts} key={`${part.id ?? index}-${index}`} text={part.text} />;
-        }
-
-        return (
-          <details className="codex-activity-row" key={`${part.id ?? index}-${index}`}>
-            <summary>
-              <span aria-hidden="true" className="codex-activity-chevron">
-                ›
-              </span>
-              <span className="codex-activity-label">{activityLabel(part, isReasoning)}</span>
-              <span className="codex-activity-preview">{activityPreview(part.text)}</span>
-            </summary>
-            <div className="codex-activity-content">
-              <RichText artifacts={artifacts} text={part.text} />
-            </div>
-          </details>
-        );
-      })}
-    </article>
-  );
-}
-
-function activityLabel(part: RenderMessagePart, isReasoning: boolean): string {
-  if (isReasoning) {
-    return "Razonamiento";
-  }
-  const text = part.text.toLowerCase();
-  if (text.includes("todo")) {
-    return "Lista Todo actualizada";
-  }
-  if (text.includes("command") || text.includes("exec")) {
-    return "Comandos ejecutados";
-  }
-  return "Herramienta";
-}
-
-function activityPreview(text: string): string {
-  const preview = text
-    .replace(/^\s*(tool|status|title|input|output|error):\s*/gim, "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!preview) {
-    return "";
-  }
-  return preview.length > 110 ? `${preview.slice(0, 110)}…` : preview;
-}
-
-function PromptTurnBlock({ artifacts, turn }: { artifacts: ArtifactRecord[]; turn: RenderThreadTurn }) {
-  return (
-    <article className="flex justify-end py-2">
-      <div className="group/turn flex max-w-[min(38rem,76%)] flex-row-reverse gap-3 rounded-md bg-black/[0.04] px-2 py-2">
-        <TurnRail icon={TerminalSquare} />
-        <div className="min-w-0 flex-1">
-          <div className="mb-1 flex items-baseline justify-end gap-2">
-            {turn.created_at ? <span className="text-[11px] text-ink-300">{formatDateTime(turn.created_at)}</span> : null}
-            <span className="text-xs font-semibold text-ink-900">user</span>
-          </div>
-          <div className="flex flex-col gap-2 text-left">
-            {turn.parts.map((part, index) => (
-              <PromptPart artifacts={artifacts} key={`${part.id ?? index}-${index}`} part={part} />
-            ))}
-          </div>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function TurnRail({
-  icon: Icon
-}: {
-  icon: typeof Bot;
-}) {
-  return (
-    <div className="mt-0.5 size-8 shrink-0">
-      <div className="grid size-8 place-items-center rounded-md bg-ink-900 text-white shadow-hairline">
-        <Icon className="size-4" strokeWidth={1.8} />
-      </div>
-    </div>
-  );
-}
-
-function PromptPart({ artifacts, part }: { artifacts: ArtifactRecord[]; part: RenderMessagePart }) {
-  if (!isLongPrompt(part.text)) {
-    return <TurnPart artifacts={artifacts} part={part} />;
-  }
-
-  return (
-    <details className="rounded-md border border-black/8 bg-white/54 px-2 py-1.5">
-      <summary className="cursor-pointer text-xs font-medium text-ink-700">
-        Prompt sent to agent
-        <span className="ml-2 font-normal text-ink-400">{promptPreview(part.text)}</span>
-      </summary>
-      <div className="mt-2">
-        <TurnPart artifacts={artifacts} part={part} />
-      </div>
-    </details>
-  );
-}
-
-function isLongPrompt(text: string): boolean {
-  return (
-    text.length > 1400 ||
-    /Runtime Contract|Reporting Contract|step_instance_id|flow report|result schema/i.test(text)
-  );
-}
-
-function promptPreview(text: string): string {
-  const firstLine = text
-    .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!firstLine) {
-    return "";
-  }
-  return firstLine.length > 96 ? `${firstLine.slice(0, 96)}...` : firstLine;
-}
-
-function TurnPart({
-  artifacts,
-  inverted = false,
-  part
-}: {
-  artifacts: ArtifactRecord[];
-  inverted?: boolean;
-  part: RenderMessagePart;
-}) {
-  const isTool = part.kind === "tool";
-  const isReasoning = part.kind === "reasoning";
-  const isAttachment = isReasoning || isTool;
-  const metadata = partMetadata(part);
-  const [metadataOpen, setMetadataOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const attachmentTone = isTool
-    ? "border-blue-300 bg-blue-50/58 text-blue-900"
-    : "border-amber-300 bg-amber-50/58 text-amber-900";
-
-  useEffect(() => {
-    if (!metadataOpen) {
-      return;
-    }
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) {
-        return;
-      }
-      setMetadataOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setMetadataOpen(false);
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [metadataOpen]);
-
-  const handleMetadataShortcut = (event: MouseEvent<HTMLDivElement>) => {
-    if (!metadata || !event.ctrlKey) {
-      return;
-    }
-
-    event.preventDefault();
-    event.stopPropagation();
-    setMetadataOpen(true);
-  };
-
-  return (
-    <div
-      className="relative"
-      data-has-metadata={metadata ? "true" : undefined}
-      onClick={handleMetadataShortcut}
-      onContextMenu={handleMetadataShortcut}
-      ref={rootRef}
-    >
-      {isAttachment ? (
-        <details className={["border-l-2 py-1 pl-3", attachmentTone].join(" ")}>
-          <summary className="cursor-pointer text-xs font-medium">{isReasoning ? "Reasoning" : "Tool call"}</summary>
-          <RichText artifacts={artifacts} inverted={inverted} text={part.text} />
-        </details>
-      ) : (
-        <RichText artifacts={artifacts} inverted={inverted} text={part.text} />
-      )}
-      {metadata && metadataOpen ? (
-        <pre className="absolute right-0 top-6 z-30 max-h-64 w-[min(28rem,calc(100vw-2rem))] overflow-auto rounded-md border border-black/10 bg-ink-900 p-2 text-[10px] leading-4 text-white shadow-lg">
-          {safeJson(metadata)}
-        </pre>
-      ) : null}
-    </div>
-  );
-}
-
-function roleLabel(role: string): string {
-  if (role === "tool") return "tool";
-  if (role === "system") return "system";
-  if (role === "user") return "user";
-  return "assistant";
-}
-
-function partMetadata(part: RenderMessagePart): Record<string, unknown> | null {
-  if (!part.metadata || Object.keys(part.metadata).length === 0) {
-    return null;
-  }
-
-  return part.metadata;
-}
-
-function RichText({ artifacts, inverted = false, text }: { artifacts: ArtifactRecord[]; inverted?: boolean; text: string }) {
-  const imagePaths = [...text.matchAll(/!\[[^\]]*]\(([^)]+)\)|((?:\/[^\s)]+)\.(?:png|jpe?g|gif|webp))/gi)]
-    .map((match) => match[1] ?? match[2])
-    .filter(Boolean);
-  const artifactByPath = new Map(artifacts.map((artifact) => [artifact.path, artifact]));
-  const components = useMemo<Components>(() => createMarkdownComponents(artifactByPath), [artifactByPath]);
-  const markdown = normalizeMarkdownSource(text);
-
-  return (
-    <div className={["chat-prose text-xs leading-5", inverted ? "text-white/88" : "text-ink-700"].join(" ")}>
-      <ReactMarkdown components={components} rehypePlugins={[rehypeHighlight]} remarkPlugins={[remarkGfm]}>
-        {markdown}
-      </ReactMarkdown>
-    </div>
-  );
-}
-
-function renderMarkdownBlocks(text: string): ReactNode[] {
-  return text.split(/\n{2,}/).map((block, index) => {
-    const lines = block.split(/\r?\n/).map((line) => line.trimEnd());
-    const firstLine = lines[0]?.trim() ?? "";
-    if (/^#{1,4}\s+/.test(firstLine)) {
-      const heading = firstLine.replace(/^#{1,4}\s+/, "");
-      return (
-        <h3 className="mb-2 text-[0.92rem] font-semibold leading-6" key={`heading-${index}`}>
-          {renderInlineMarkdown(heading)}
-        </h3>
-      );
-    }
-
-    if (lines.length > 0 && lines.every((line) => /^\s*[-*+]\s+/.test(line))) {
-      return (
-        <ul className="mb-2 list-disc space-y-1 pl-5" key={`list-${index}`}>
-          {lines.map((line, itemIndex) => (
-            <li key={`${itemIndex}-${line.slice(0, 20)}`}>{renderInlineMarkdown(line.replace(/^\s*[-*+]\s+/, ""))}</li>
-          ))}
-        </ul>
-      );
-    }
-
-    if (lines.length > 0 && lines.every((line) => /^\s*\d+[.)]\s+/.test(line))) {
-      return (
-        <ol className="mb-2 list-decimal space-y-1 pl-5" key={`ordered-list-${index}`}>
-          {lines.map((line, itemIndex) => (
-            <li key={`${itemIndex}-${line.slice(0, 20)}`}>{renderInlineMarkdown(line.replace(/^\s*\d+[.)]\s+/, ""))}</li>
-          ))}
-        </ol>
-      );
-    }
-
-    return (
-      <p className="mb-2 whitespace-pre-wrap" key={`paragraph-${index}`}>
-        {renderInlineMarkdown(block)}
-      </p>
-    );
-  });
-}
-
-function renderInlineMarkdown(text: string): ReactNode[] {
-  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\([^\s)]+\))/g;
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
-    const token = match[0];
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      nodes.push(text.slice(cursor, start));
-    }
-    if (token.startsWith("**") || token.startsWith("__")) {
-      nodes.push(<strong key={`strong-${start}`}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith("`")) {
-      nodes.push(<code key={`code-${start}`}>{token.slice(1, -1)}</code>);
-    } else {
-      const link = /^\[([^\]]+)\]\(([^\s)]+)\)$/.exec(token);
-      if (link) {
-        const href = safeMarkdownHref(link[2]);
-        nodes.push(
-          href ? (
-            <a href={href} key={`link-${start}`} rel="noreferrer" target="_blank">
-              {link[1]}
-            </a>
-          ) : (
-            link[1]
-          )
-        );
-      } else {
-        nodes.push(token);
-      }
-    }
-    cursor = start + token.length;
-  }
-  if (cursor < text.length) {
-    nodes.push(text.slice(cursor));
-  }
-  return nodes;
-}
-
-function normalizeMarkdownSource(text: string): string {
-  // OpenCode logs can contain ANSI cursor/color sequences. They are control
-  // data, not Markdown, and otherwise leak into the visible conversation.
-  return text
-    .replace(/\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
-}
-
-function createMarkdownComponents(artifactByPath: Map<string, ArtifactRecord>): Components {
-  return {
-    a({ children, href }) {
-      const safeHref = typeof href === "string" ? safeMarkdownHref(href) : null;
-      return safeHref ? (
-        <a href={safeHref} rel="noreferrer" target="_blank">
-          {children}
-        </a>
-      ) : (
-        <span>{children}</span>
-      );
-    },
-    code({ children, className }) {
-      return <code className={className}>{children}</code>;
-    },
-    img({ alt, src }) {
-      const path = typeof src === "string" ? src : "";
-      const artifact = artifactByPath.get(path);
-      const resolvedSrc = artifact ? artifactImageUrl(artifact.artifact_id) : path;
-      if (!resolvedSrc) {
-        return null;
-      }
-      return (
-        <a className="chat-image-link" href={resolvedSrc} rel="noreferrer" target="_blank">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img alt={alt ?? path} className="chat-image" src={resolvedSrc} />
-        </a>
-      );
-    },
-    pre({ children }) {
-      const child = Array.isArray(children) ? children[0] : children;
-      if (isValidElement<{ children?: ReactNode; className?: string }>(child)) {
-        const className = child.props.className ?? "";
-        const language = /language-([\w+-]+)/.exec(className)?.[1]?.toLowerCase();
-        if (language === "mermaid") {
-          return <MermaidBlock chart={String(child.props.children ?? "").replace(/\n$/, "")} />;
-        }
-        return (
-          <div className="chat-code-shell">
-            {language ? <div className="chat-code-language">{language}</div> : null}
-            <pre>{children}</pre>
-          </div>
-        );
-      }
-      return <pre>{children}</pre>;
-    },
-    table({ children }) {
-      return (
-        <div className="chat-table-wrap">
-          <table>{children}</table>
-        </div>
-      );
-    }
-  };
-}
-
-function MermaidBlock({ chart }: { chart: string }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mermaidId = `mermaid-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    void import("mermaid")
-      .then(async ({ default: mermaid }) => {
-        mermaid.initialize({ securityLevel: "strict", startOnLoad: false, theme: "dark" });
-        const result = await mermaid.render(mermaidId, chart);
-        if (!cancelled && containerRef.current) {
-          containerRef.current.innerHTML = result.svg;
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setError(reason instanceof Error ? reason.message : "Mermaid diagram could not be rendered.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [chart, mermaidId]);
-
-  if (error) {
-    return (
-      <div className="chat-code-shell chat-mermaid-error">
-        <div className="chat-code-language">mermaid · {error}</div>
-        <pre>
-          <code>{chart}</code>
-        </pre>
-      </div>
-    );
-  }
-
-  return <div aria-label="Mermaid diagram" className="chat-mermaid" ref={containerRef} />;
-}
-
-function safeMarkdownHref(value: string): string | null {
-  if (value.startsWith("/") || value.startsWith("#")) {
-    return value;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:" ? value : null;
-  } catch {
-    return null;
-  }
-}
-
 function ThreadSidecar({
   artifacts,
   events,
@@ -1304,24 +666,6 @@ function ThreadSidecar({
         </div>
       </div>
     </aside>
-  );
-}
-
-function CodeFence({ text }: { text: string }) {
-  return (
-    <div className="chat-prose text-xs leading-5 text-ink-700">
-      {text.split(/```/).map((part, index) =>
-        index % 2 === 1 ? (
-          <pre key={index}>
-            <code>{part.replace(/^[a-zA-Z0-9_-]+\n/, "")}</code>
-          </pre>
-        ) : (
-          <p className="mb-2 whitespace-pre-wrap" key={index}>
-            {part}
-          </p>
-        )
-      )}
-    </div>
   );
 }
 

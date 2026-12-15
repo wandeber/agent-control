@@ -1,0 +1,426 @@
+.character {
+  --coffee-cycle: 4.8s;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--character-size, 64px);
+  aspect-ratio: 1;
+}
+
+:global(.activity-branch) li .character {
+  width: var(--character-size, 46px);
+}
+
+.sprite {
+  background-image: var(--sprite-image);
+  background-size: 400% var(--sheet-height);
+  background-position: var(--frame-start-x) var(--frame-y);
+  background-repeat: no-repeat;
+}
+
+.robot {
+  --accent: light-dark(#6860af, #b3a5ff);
+  --tone: var(--accent);
+  --border: var(--line);
+}
+
+.robot :global(.activity-bot) {
+  width: 100%;
+}
+
+.officeRobot {
+  width: 100%;
+  overflow: visible;
+}
+
+.spriteLayers { display: grid; position: relative; }
+.spriteReceiver { position: absolute; top: 9%; left: 3%; width: 100%; overflow: visible; }
+.spriteLayers[data-direction="left"] .spriteReceiver { scale: -1 1; left: -3%; }
+.spriteHeadset { position: absolute; top: 5%; left: 44%; width: 42%; pointer-events: none; }
+.spriteLayers[data-direction="left"] .spriteHeadset { left: 14%; scale: -1 1; }
+.spriteGoal { position: absolute; top: 6%; left: 70%; width: 28%; pointer-events: none; }
+.spriteLayers[data-direction="left"] .spriteGoal { left: 2%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .receiverLift { animation: lift-receiver .22s steps(4, end) both; }
+  .soundNear, .soundFar { animation: phone-voice 1.15s steps(1, end) infinite; }
+  .soundFar { animation-delay: -.3s; }
+  @keyframes lift-receiver {
+    from { transform: translate(-2px, 8px); }
+    to { transform: none; }
+  }
+  @keyframes phone-voice {
+    0%, 62% { opacity: 1; }
+    38%, 82% { opacity: .35; }
+  }
+}
+
+.spriteWalker, .spriteCoffee {
+  position: relative;
+}
+
+.spriteWalker::before {
+  content: "";
+  position: absolute;
+  inset: auto 21% 5%;
+  height: 10%;
+  border-radius: 50%;
+  background: #19263c;
+  opacity: .18;
+}
+
+.stride, .strideArt, .stridePaw, .spriteCoffeeBody, .spriteCoffeeBody > * {
+  position: absolute;
+  inset: 0;
+}
+
+.spriteCoffeeBody > svg {
+  width: 100%;
+  overflow: visible;
+}
+
+.character[data-direction="left"] .officeRobot,
+.character[data-direction="left"] .stride,
+.character[data-direction="left"] .spriteCoffeeBody,
+.sprite[data-direction="left"] {
+  scale: -1 1;
+}
+
+.strideArt[data-corgi="true"] { clip-path: inset(0 0 14%); }
+.stridePaw[data-side="left"] { clip-path: inset(86% 50% 0 0); }
+.stridePaw[data-side="right"] { clip-path: inset(86% 0 0 50%); }
+
+.robotBack { display: none; }
+[data-receding] .robotBack { display: inline; }
+.robotGait { transform-origin: 32px 53px; }
+.officeRobot[data-pose="lounging"] .robotArm { transform:rotate(-46deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .officeRobot[data-pose="lounging"] .robotHead {
+    transform-origin:32px 32px;
+    animation: lean-back 5.6s ease-in-out infinite;
+  }
+  .lap { animation: dangle 2.4s ease-in-out infinite; }
+  @keyframes lean-back { 30%,48% { transform:translateY(1px) rotate(-8deg); } }
+  @keyframes dangle { 50% { transform:translateY(1.5px); } }
+}
+.robotLeg[data-side="near"] { transform-origin: 26px 43px; }
+.robotLeg[data-side="far"] { transform-origin: 38px 43px; }
+.robotLeg[data-side="near"] .robotShin { transform-origin: 26px 49px; }
+.robotLeg[data-side="far"] .robotShin { transform-origin: 38px 49px; }
+.robotArm[data-side="near"] { transform-origin: 20px 36px; }
+.robotArm[data-side="far"] { transform-origin: 44px 36px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .sprite {
+    animation: sprite-frames 1.8s steps(1, end) infinite;
+  }
+
+  .sprite[data-state="working"] {
+    animation-duration: .42s;
+  }
+
+  :global(.activity-shell[data-offline="true"]) .sprite {
+    animation: none;
+  }
+
+  .robot[data-state="working"] :global(.bot-left),
+  .robot[data-state="working"] :global(.bot-right) {
+    animation: typing-hand .44s ease-in-out infinite alternate;
+  }
+
+  .robot[data-state="working"] :global(.bot-right) {
+    animation-delay: -.44s;
+  }
+
+  .spriteWalker .sprite {
+    animation-duration: .64s;
+  }
+
+  .stride {
+    transform-origin: 50% 92%;
+    animation: sprite-bob .64s ease-in-out infinite;
+  }
+
+  .stridePaw[data-side="left"] {
+    animation: sprite-frames .64s steps(1, end) infinite, paw-step .64s ease-in-out infinite;
+  }
+
+  .stridePaw[data-side="right"] {
+    animation: sprite-frames .64s steps(1, end) infinite, paw-step .64s ease-in-out -.32s infinite;
+  }
+
+  .stride[data-authored] { animation: none; }
+  .stride[data-authored] .sprite {
+    animation: walk-frames .64s steps(1, end) infinite;
+  }
+
+  .sprite[data-coffee-frames] {
+    animation: coffee-frames var(--coffee-cycle) steps(1, end) infinite;
+  }
+
+  @keyframes walk-frames {
+    25% { background-position: calc(100% / 3) var(--frame-y); }
+    50% { background-position: calc(200% / 3) var(--frame-y); }
+    75%, 100% { background-position: 100% var(--frame-y); }
+  }
+
+  @keyframes coffee-frames {
+    17%, 51% { background-position: calc(100% / 3) var(--frame-y); }
+    25% { background-position: calc(200% / 3) var(--frame-y); }
+    60% { background-position: 100% var(--frame-y); }
+    86%, 100% { background-position: 0% var(--frame-y); }
+  }
+
+  .officeRobot[data-pose="walking"] .robotGait {
+    animation: robot-bob .64s ease-in-out infinite;
+  }
+
+  .officeRobot[data-pose="walking"] .robotLeg {
+    animation: robot-stride .64s ease-in-out infinite;
+  }
+
+  .officeRobot[data-pose="walking"] .robotShin {
+    animation: robot-knee .64s ease-in-out infinite;
+  }
+
+  .officeRobot[data-pose="walking"] .robotArm {
+    animation: robot-swing .64s ease-in-out infinite;
+  }
+
+  .officeRobot[data-pose="walking"] [data-side="far"],
+  .officeRobot[data-pose="walking"] [data-side="far"] .robotShin {
+    animation-delay: -.32s;
+  }
+
+  @keyframes sprite-bob {
+    0%, 50%, 100% { transform: none; }
+    25% { transform: translateY(-2px) rotate(2deg); }
+    75% { transform: translateY(-2px) rotate(-2deg); }
+  }
+
+  @keyframes paw-step {
+    0%, 50%, 100% { transform: none; }
+    25% { transform: translate(2px, -2px); }
+  }
+
+  @keyframes robot-bob {
+    0%, 50%, 100% { transform: rotate(4deg); }
+    25%, 75% { transform: translateY(-1.5px) rotate(2deg); }
+  }
+
+  @keyframes robot-stride {
+    0%, 100% { transform: rotate(24deg); }
+    50% { transform: rotate(-24deg); }
+  }
+
+  @keyframes robot-knee {
+    0%, 50%, 100% { transform: none; }
+    25% { transform: rotate(16deg); }
+  }
+
+  @keyframes robot-swing {
+    0%, 100% { transform: rotate(-24deg); }
+    50% { transform: rotate(24deg); }
+  }
+
+  @keyframes sprite-frames {
+    50%, 100% { background-position: var(--frame-end-x) var(--frame-y); }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .coffeeUpperArm {
+    transform-origin: 44px 35px;
+    animation: raise-coffee-arm var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .coffeeForearm {
+    transform-origin: 49px 43px;
+    animation: bend-coffee-elbow var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .coffeeWrist {
+    transform-origin: 52px 49px;
+    animation: tilt-coffee-mug var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .coffeeSteam {
+    animation: rise-coffee-steam 1.45s steps(6, end) infinite;
+  }
+
+  .coffeeSteam + .coffeeSteam { animation-delay: -.64s; }
+  .coffeeVapor { animation: hide-coffee-vapor var(--coffee-cycle) linear infinite; }
+
+  .officeRobot[data-drinking] .robotBody {
+    transform-origin: 32px 47px;
+    animation: shift-coffee-weight var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .officeRobot[data-drinking] .robotHead {
+    transform-origin: 32px 31px;
+    animation: nod-at-coffee var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .officeRobot[data-drinking] .robotEyes {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: coffee-blink var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .spriteCoffeeBody {
+    transform-origin: 50% 91%;
+    animation: shift-coffee-weight var(--coffee-cycle) ease-in-out infinite;
+  }
+
+  .spriteCoffeeBody .sprite {
+    animation: coffee-sprite-blink var(--coffee-cycle) steps(1, end) infinite;
+  }
+
+  @keyframes raise-coffee-arm {
+    0%, 12%, 66%, 100% { transform: none; }
+    18% { transform: rotate(-24deg); }
+    27%, 48% { transform: rotate(-66deg); }
+    37% { transform: rotate(-68deg); }
+    57% { transform: rotate(-38deg); }
+    72% { transform: rotate(4deg); }
+  }
+
+  @keyframes bend-coffee-elbow {
+    0%, 12%, 66%, 100% { transform: none; }
+    18% { transform: rotate(-30deg); }
+    27%, 48% { transform: rotate(-106deg); }
+    37% { transform: rotate(-109deg); }
+    57% { transform: rotate(-62deg); }
+    72% { transform: rotate(-4deg); }
+  }
+
+  @keyframes tilt-coffee-mug {
+    0%, 12%, 66%, 100% { transform: none; }
+    18% { transform: rotate(52deg); }
+    27%, 48% { transform: rotate(151deg); }
+    37% { transform: rotate(145deg); }
+    57% { transform: rotate(99deg); }
+  }
+
+  @keyframes hide-coffee-vapor {
+    0%, 17%, 54%, 100% { opacity: 1; }
+    23%, 47% { opacity: 0; }
+  }
+
+  @keyframes rise-coffee-steam {
+    0% { opacity: 0; transform: translateY(3px); }
+    25% { opacity: .8; }
+    100% { opacity: 0; transform: translate(2px, -6px); }
+  }
+
+  @keyframes shift-coffee-weight {
+    0%, 100% { transform: none; }
+    13% { transform: rotate(2deg) scaleY(.98); }
+    27%, 48% { transform: rotate(-4deg); }
+    69% { transform: rotate(1deg) scaleY(.97); }
+    77% { transform: rotate(-1deg); }
+  }
+
+  @keyframes nod-at-coffee {
+    0%, 100% { transform: none; }
+    15% { transform: rotate(5deg); }
+    26% { transform: translate(1px, 1px) rotate(3deg); }
+    34%, 44% { transform: translate(1px, 0) rotate(-3deg); }
+    56% { transform: rotate(4deg); }
+    69% { transform: translateY(1px); }
+  }
+
+  @keyframes coffee-blink {
+    27%, 49%, 73%, 82% { transform: none; }
+    34%, 44% { transform: scaleY(.4); }
+    77% { transform: scaleY(.2); }
+  }
+
+  @keyframes coffee-sprite-blink {
+    0%, 41%, 76%, 100% { background-position: var(--frame-start-x) var(--frame-y); }
+    31%, 72% { background-position: var(--frame-end-x) var(--frame-y); }
+  }
+}
+
+.picker {
+  width: min(100%, 900px);
+  margin: 0 auto 12px;
+  padding: 0 24px;
+}
+
+.picker legend {
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.option {
+  display: flex;
+  min-width: 76px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 11px;
+}
+
+.option:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+.option[aria-pressed="true"],
+.option[data-current="true"] {
+  border-color: light-dark(#6860af, #a396f1);
+  background: color-mix(in srgb, #8073d8 14%, var(--panel));
+}
+
+.option:disabled {
+  cursor: wait;
+  opacity: .65;
+}
+
+.uploadIcon {
+  height: 40px;
+  color: var(--muted);
+}
+
+.hint, .error {
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.hint { color: var(--muted); }
+.error { color: light-dark(#a32338, #ff9aab); }
+.error button { text-decoration: underline; }
+
+@media (max-width: 650px) {
+  .picker { padding-inline: 14px; }
+  :global(.activity-shell) .character,
+  :global(.activity-branch) li .character { width: var(--character-size, 41px); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .officeRobot[data-pose="seated"][data-state="working"]:not([data-looking]) .typingHand {
+    animation: tap-key .34s steps(2) infinite alternate;
+  }
+  .officeRobot[data-pose="seated"][data-state="working"] .typingHand[data-side="far"] {
+    animation-delay: -.34s;
+  }
+  @keyframes tap-key { from { transform: translateY(1px); } to { transform: translateY(-5px); } }
+}
+
+/* Keep the listening pose and the mug in hand while making eye contact. */
+.sprite[data-looking],
+.spriteCoffee[data-looking] *,
+.officeRobot[data-looking] .robotBody,
+.officeRobot[data-looking] .robotBody * { animation: none; }

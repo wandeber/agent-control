@@ -1,0 +1,53 @@
+import type { ChatOptions, ChatTarget, ChatReceipt, ChatProject } from "../../../mcp/agent-control/src/activity/chat-types";
+import { agentDefinitionHttp } from "./api";
+
+export type { ChatHarness, ChatLocation, ChatTarget, ChatReceipt, ChatProject } from "../../../mcp/agent-control/src/activity/chat-types";
+
+const base = "/api/control/chat/";
+export const projects = (signal: AbortSignal) =>
+  agentDefinitionHttp<ChatProject[]>(base + "projects", { signal, cache: "no-store" });
+
+export function optionKey(target: ChatTarget) {
+  return new URLSearchParams("harness" in target ? { harness: target.harness, directory: target.directory } : target).toString();
+}
+
+export const options = (key: string, signal: AbortSignal) =>
+  agentDefinitionHttp<ChatOptions>(base + "options?" + key, { signal, cache: "no-store" });
+
+export function send(target: ChatTarget, text: string, model?: string, effort?: string) {
+  return agentDefinitionHttp<ChatReceipt>(base + "send", {
+    method: "POST", body: JSON.stringify({ target, text, model, effort })
+  });
+}
+
+export type Dictation = { mode: "local" } | { mode: "external"; endpoint: string; model: string };
+const preference = "agent-control.dictation.v1";
+
+export function readDictation(): Dictation {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preference) ?? "null");
+    if (saved?.mode === "external" && typeof saved.endpoint === "string" && typeof saved.model === "string") return saved;
+  } catch { /* Missing or blocked browser storage. */ }
+  return { mode: "local" };
+}
+
+export function saveDictation(config: Dictation) {
+  if (config.mode === "external") {
+    let url: URL | undefined;
+    try { url = new URL(config.endpoint); } catch { /* Report the expected format below. */ }
+    if (url?.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+      || url.username || url.password || url.search || url.hash || url.pathname !== "/v1/audio/transcriptions") {
+      throw new Error("Enter a local HTTP address ending in /v1/audio/transcriptions without credentials or URL parameters.");
+    }
+    if (!config.model) throw new Error("Enter the transcription model name.");
+  }
+  localStorage.setItem(preference, JSON.stringify(config));
+}
+
+export async function transcribe(audio: Blob, signal: AbortSignal, config: Dictation) {
+  const params = new URLSearchParams(config);
+  const { text } = await agentDefinitionHttp<{text: string}>(base + "transcribe?" + params, {
+    method: "POST", body: audio, headers: { "Content-Type": audio.type }, signal
+  });
+  return text;
+}

@@ -239,7 +239,7 @@ export async function launchAgentDefinition(input: AgentDefinitionLaunchInput): 
   return await agentDefinitionHttp<AgentDefinitionLaunchResult>("/api/control/agent-definitions/launch", { method: "POST", body: JSON.stringify(input) });
 }
 
-async function agentDefinitionHttp<T>(path: string, init?: RequestInit): Promise<T> {
+export async function agentDefinitionHttp<T>(path: string, init?: RequestInit): Promise<T> {
   if (shouldTryMcpApp()) throw new AgentDefinitionApiError("The Codex console connection is unavailable.", "offline");
   const response = await fetch(`${controlApiBase()}${path}`, {
     ...init,

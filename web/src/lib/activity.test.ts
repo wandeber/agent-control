@@ -1,0 +1,17 @@
+import { expect, it } from "vitest";
+import { activityTree, type ActivityItem } from "./activity";
+
+const root: ActivityItem = { id: "desktop", source: "codex", name: "Launch", project: "demo", updatedAt: 1, state: "completed" };
+const child: ActivityItem = { ...root, id: "child", source: "pi", parentId: root.id };
+const worker: ActivityItem = { ...root, id: "leaf", source: "openchamber", parentId: child.id, state: "working", updatedAt: 2 };
+
+it("keeps the path to a matching active grandchild without double counting its completed parents", () => {
+  const tree = activityTree([child, root, worker], "openchamber", "demo", "working");
+  expect(tree).toMatchObject([{ active: 1, count: 1, latest: 2, matches: false,
+    children: [{ matches: false, children: [{ item: worker, matches: true }] }] }]);
+});
+
+it("keeps every participant visible when independent sources form a cycle", () => {
+  const tree = activityTree([{ ...root, parentId: worker.id }, worker, child], null, "");
+  expect(tree).toMatchObject([{ active: 1, count: 3 }]);
+});

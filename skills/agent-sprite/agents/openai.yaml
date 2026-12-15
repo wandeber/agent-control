@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Sprite"
+  short_description: "Design and apply Agent Control Office characters"
+  default_prompt: "Use $agent-sprite to create an animated Office character with typing, walking, and coffee poses for a saved agent."
