@@ -1,0 +1,139 @@
+name: Desktop
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/desktop.yml
+      - desktop/**
+      - web/**
+      - mcp/agent-control/**
+      - agents/**
+      - flows/**
+      - skills/agent-office/**
+  push:
+    branches: [release]
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check desktop version
+        id: version
+        run: |
+          version=$(jq -er .version desktop/package.json)
+          cargo_version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path desktop/src-tauri/Cargo.toml | jq -er '.packages[0].version')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$version" != "$cargo_version" || "$version" != "$(jq -er .version desktop/src-tauri/tauri.conf.json)" ]]; then
+            echo "::error::Use the same stable desktop version in package.json, Cargo.toml and tauri.conf.json."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Protect published versions
+        if: github.event_name == 'push'
+        env:
+          TAG: version-${{ steps.version.outputs.version }}
+        run: |
+          existing=$(git ls-remote --refs origin "refs/tags/$TAG")
+          if [[ -n "$existing" ]]; then
+            echo "::error::$TAG already exists. Bump the desktop version before releasing again."
+            exit 1
+          fi
+
+  build:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.24.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.17.0
+      - run: pnpm --dir mcp/agent-control install --frozen-lockfile
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir desktop install --frozen-lockfile
+      - run: pnpm --dir mcp/agent-control test tests/windows-runtime.test.ts tests/office-console-broker.test.ts --maxWorkers=1 --minWorkers=1
+      - run: pnpm --dir web test
+      - run: pnpm --dir desktop build
+      - run: cargo test --release --locked --features tauri/custom-protocol
+        working-directory: desktop/src-tauri
+      - name: Install for the current Windows user and check the installed app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem 'desktop/src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          $destination = Join-Path $env:RUNNER_TEMP 'Agent Control Test'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$destination" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          node desktop/scripts/check-app.mjs "$destination"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $installer.FullName "Agent-Control-$env:VERSION-Windows-x64-setup.exe"
+      - name: Package and check the macOS installer
+        if: runner.os == 'macOS'
+        run: bash desktop/scripts/package-dmg.sh "$PWD/Agent-Control-$VERSION-macOS-Apple-Silicon.dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Agent-Control-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: |
+            Agent-Control-*-Windows-x64-setup.exe
+            Agent-Control-*-macOS-Apple-Silicon.dmg
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release' && !github.event.deleted
+    needs: [metadata, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: desktop-release
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Agent-Control-*
+          merge-multiple: true
+      - name: Publish both verified installers together
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="version-$VERSION"
+          mac="Agent-Control-$VERSION-macOS-Apple-Silicon.dmg"
+          win="Agent-Control-$VERSION-Windows-x64-setup.exe"
+          test -s "$mac" && test -s "$win" || exit 1
+          sha256sum "$mac" "$win" > expected.txt
+
+          # A rerun may resume its own draft, never another commit or a published release.
+          if gh release view "$tag" --json isDraft,targetCommitish > draft.json 2>/dev/null; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' draft.json
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Agent Control $VERSION" --notes-file - <<'NOTES'
+          **macOS 14+ · Apple Silicon** — Open the DMG and drag Agent Control into Applications. The app is ad hoc signed and has not been notarized by Apple.
+
+          **Windows x64** — Run the per-user setup EXE. The installer is unsigned and may prompt for WebView2.
+          NOTES
+          fi
+          gh release upload "$tag" "$mac" "$win" --clobber
+          gh release view "$tag" --json assets --jq '.assets[] | [(.digest | sub("^sha256:"; "")), .name] | join("  ")' | sort -k2 > uploaded.txt
+          diff -u expected.txt uploaded.txt
+          gh release edit "$tag" --draft=false --latest
