@@ -62,16 +62,18 @@ export const AGENT_DEFINITION_TOOL_DEFINITIONS = [
     },
     {
         name: "agent_definition_configure",
-        description: "Create or duplicate a personal agent, or update an agent with catalog revision compare-and-swap. Bundled updates are personal overrides. Capability ordering is saved in the three selection arrays; inherit uses general Codex defaults.",
+        description: "Save a reusable agent without launching a session. For creation, supply patch.name and the relevant settings. An omitted harness uses Pi and an omitted model uses a compatible inventory model. Update by exact name or definition_id. Use agent_definition_inventory for compatible plugin, skill and MCP IDs; supplied arrays replace the saved selection.",
         inputSchema: { type: "object", properties: {
                 ...authority,
                 operation: { type: "string", enum: ["create", "update", "duplicate"] },
-                expected_revision: string("Revision returned by the latest catalog read."),
+                expected_revision: string("Optional for create or update. Supply the catalog revision when editing a previously read definition; required for duplicate."),
                 definition_id: string("Definition to update."),
+                name: string("Exact name of the definition to update. Use this or definition_id; use patch.name when renaming or creating."),
                 source_id: string("Definition to duplicate."),
+                repo_dir: string("Project directory whose inventory should validate model and capability selections."),
                 position: { type: "integer", minimum: 0, description: "Optional zero-based catalog position." },
                 patch
-            }, required: ["operation", "expected_revision", "patch"], additionalProperties: false },
+            }, required: ["operation", "patch"], additionalProperties: false },
         schema: agentDefinitionConfigureToolSchema
     },
     {

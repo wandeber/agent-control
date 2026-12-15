@@ -1,14 +1,14 @@
 import { agentConversationThreadId } from "./core/agent-conversation-identity.js";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { AgentDefinitionCatalog, configureAgentDefinitionSchema, deleteAgentDefinitionSchema } from "./core/agent-definitions.js";
+import { AgentDefinitionCatalog, configureAgentDefinitionSchema, definitionPatchSchema, deleteAgentDefinitionSchema } from "./core/agent-definitions.js";
 import { compileAgentConfiguration, loadAgentDefinitionInventory } from "./core/agent-definition-inventory.js";
 import { ControllerError } from "./core/errors.js";
 import { currentCodexThreadId } from "./core/caller-context.js";
-import { resolveAdminKey, verifyAdminKey } from "./core/identity.js";
+import { AGENT_CONTROL_TOKEN_ENV, resolveAdminKey, verifyAdminKey } from "./core/identity.js";
 import { EVENT_TYPES } from "./core/types.js";
 import { launchWorker } from "./cli/worker.js";
-import { definitionHarness, getHarness } from "./core/harnesses.js";
+import { DEFAULT_HARNESS, definitionHarness, getHarness } from "./core/harnesses.js";
 export const agentDefinitionListSchema = z.object({}).strict();
 export const agentDefinitionGetSchema = z.object({
     definition_id: z.string().uuid().optional(),
@@ -24,11 +24,19 @@ const catalogAuthFields = {
     admin_key: z.string().min(1).optional(),
     agent_token: z.string().min(1).optional()
 };
-export const agentDefinitionConfigureToolSchema = z.union([
-    configureAgentDefinitionSchema.options[0].extend(catalogAuthFields),
-    configureAgentDefinitionSchema.options[1].extend(catalogAuthFields),
-    configureAgentDefinitionSchema.options[2].extend(catalogAuthFields)
-]);
+const configureToolFields = { ...catalogAuthFields, repo_dir: z.string().trim().min(1).optional() };
+const optionalRevision = z.string().length(64).optional();
+export const agentDefinitionConfigureToolSchema = z.discriminatedUnion("operation", [
+    configureAgentDefinitionSchema.options[0].extend({
+        ...configureToolFields, expected_revision: optionalRevision,
+        patch: definitionPatchSchema.extend({ name: z.string().trim().min(1) })
+    }),
+    configureAgentDefinitionSchema.options[1].extend({
+        ...configureToolFields, expected_revision: optionalRevision,
+        definition_id: z.string().uuid().optional(), name: z.string().trim().min(1).optional()
+    }),
+    configureAgentDefinitionSchema.options[2].extend(configureToolFields)
+]).refine(input => input.operation !== "update" || Boolean(input.definition_id) !== Boolean(input.name), { message: "For an update, provide exactly one of definition_id or name." });
 export const agentDefinitionDeleteToolSchema = deleteAgentDefinitionSchema.extend(catalogAuthFields);
 const requesterFields = {
     requester_thread_id: z.string().min(1).optional(),
@@ -92,6 +100,49 @@ export class AgentDefinitionService {
     configure(input, authority = {}) {
         assertCatalogMutationAuthority(this.controller, authority);
         return this.catalog.configure(parseInput(configureAgentDefinitionSchema, input));
+    }
+    async configureFromTool(input, signal) {
+        const { admin_key, agent_token, repo_dir, ...request } = parseInput(agentDefinitionConfigureToolSchema, input);
+        assertCatalogMutationAuthority(this.controller, {
+            adminKey: admin_key, agentToken: agent_token ?? (process.env[AGENT_CONTROL_TOKEN_ENV]?.trim() || undefined)
+        });
+        const repoDir = resolve(repo_dir ?? process.cwd());
+        const source = request.operation === "create" ? undefined : this.catalog.get(request.operation === "update"
+            ? { definitionId: request.definition_id, name: request.name } : { definitionId: request.source_id });
+        const revision = source?.revision ?? this.catalog.list().revision;
+        const expected_revision = request.expected_revision ?? revision;
+        if (revision !== expected_revision) {
+            throw new ControllerError("The configured agent catalog changed. Read the current revision and retry.", "conflict", { current_revision: revision });
+        }
+        if (request.patch.capabilities_mode === "inherit" && [request.patch.plugins, request.patch.skills, request.patch.mcp_servers]
+            .some(entries => entries?.some(entry => entry.enabled))) {
+            throw new ControllerError("Choose inherited capabilities or explicit enabled entries in custom mode.", "validation");
+        }
+        if (request.operation === "create") {
+            const harness = getHarness(request.patch.harness ?? DEFAULT_HARNESS).id;
+            const inventory = await loadAgentDefinitionInventory(repoDir, false, undefined, { signal });
+            const patch = createWithInventoryDefaults(request.patch, harness, inventory);
+            const date = new Date().toISOString();
+            // Compilation validates the selected harness and capabilities without
+            // writing an execution snapshot or starting a worker.
+            compileAgentConfiguration({ ...patch, definition_id: "00000000-0000-0000-0000-000000000000", created_at: date, updated_at: date }, revision, inventory, repoDir);
+            signal?.throwIfAborted();
+            return this.catalog.configure({ operation: "create", expected_revision, position: request.position, patch });
+        }
+        // Let operators edit descriptions and instructions even when an existing
+        // definition has temporarily lost access to its chosen runtime.
+        const definition = source.definition;
+        if (Object.keys(request.patch).some(key => !["name", "description", "instructions"].includes(key))) {
+            const inventory = await loadAgentDefinitionInventory(repoDir, false, undefined, { signal });
+            const proposed = { ...definition, ...request.patch };
+            if (request.patch.skills_catalog_token_budget === null)
+                delete proposed.skills_catalog_token_budget;
+            compileAgentConfiguration(proposed, revision, inventory, repoDir);
+        }
+        signal?.throwIfAborted();
+        return this.catalog.configure(request.operation === "update"
+            ? { operation: "update", definition_id: definition.definition_id, expected_revision, position: request.position, patch: request.patch }
+            : { ...request, expected_revision });
     }
     delete(input, authority = {}) {
         assertCatalogMutationAuthority(this.controller, authority);
@@ -162,6 +213,30 @@ export class AgentDefinitionService {
             snapshot_hash: snapshotHash
         };
     }
+}
+function createWithInventoryDefaults(patch, harness, inventory) {
+    const choices = inventory.models.filter(model => model.available && model.compatibility?.[harness]?.supported !== false
+        && (!patch.model || model.id === patch.model) && (!patch.model_provider || model.model_provider === patch.model_provider));
+    if (patch.model && !patch.model_provider && choices.length > 1) {
+        throw new ControllerError("Choose a provider for this model.", "validation", {
+            model: patch.model, providers: [...new Set(choices.map(model => model.model_provider))]
+        });
+    }
+    const defaultModel = harness === "codex" ? inventory.tool_host_model : undefined;
+    const model = choices.find(entry => entry.id === defaultModel?.model && entry.model_provider === defaultModel.provider) ?? choices[0];
+    if (!model) {
+        throw new ControllerError("No matching model is available for this harness. Check the configured-agent inventory.", "capability_unavailable", { harness, model: patch.model, model_provider: patch.model_provider });
+    }
+    const efforts = model.reasoning_efforts_by_harness?.[harness] ?? model.supported_reasoning_efforts;
+    const preferred = model.id === defaultModel?.model && model.model_provider === defaultModel.provider ? defaultModel.effort : "medium";
+    const reasoning_effort = patch.reasoning_effort ?? (efforts.includes(preferred) ? preferred : efforts[0] ?? preferred);
+    return {
+        name: patch.name, description: patch.description ?? "", instructions: patch.instructions ?? "",
+        harness, model: model.id, model_provider: model.model_provider, reasoning_effort,
+        capabilities_mode: patch.capabilities_mode ?? "custom",
+        plugins: patch.plugins ?? [], skills: patch.skills ?? [], mcp_servers: patch.mcp_servers ?? [],
+        ...(patch.skills_catalog_token_budget != null && { skills_catalog_token_budget: patch.skills_catalog_token_budget })
+    };
 }
 export function assertCatalogMutationAuthority(controller, authority) {
     if (authority.agentToken) {

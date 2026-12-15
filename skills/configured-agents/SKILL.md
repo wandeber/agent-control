@@ -54,12 +54,12 @@ Use the shared tools:
 
 | Operation | Tool and fields |
 | --- | --- |
-| Create | `agent_definition_configure`, `operation: "create"`, `expected_revision`, `patch` |
-| Edit | `agent_definition_configure`, `operation: "update"`, `definition_id`, `expected_revision`, `patch` |
+| Create over MCP | `agent_definition_configure`, `operation: "create"`, `patch.name`, and the relevant settings |
+| Edit over MCP | `agent_definition_configure`, `operation: "update"`, `definition_id` or exact `name`, and `patch` |
 | Copy | `agent_definition_configure`, `operation: "duplicate"`, `source_id`, `expected_revision`, `patch` |
 | Delete | `agent_definition_delete`, `definition_id`, `expected_revision` |
 
-Take `expected_revision` from the latest catalog read or successful mutation.
+Take `expected_revision` from the latest catalog read or successful mutation when editing a previously read definition. MCP can also resolve the current revision for a fresh create or an update. With MCP, omitted create fields use the default Pi harness, a compatible inventory model and effort, empty instructions and description, and a custom selection containing only required infrastructure. Pass the actual `repo_dir` for model or capability validation. The complete configuration DTO with a catalog revision remains available to the existing CLI and editor. Creating or editing a definition does not launch a worker.
 The editable patch accepts `name`, `description`, `instructions`, `model`,
 `model_provider`, `reasoning_effort`, `capabilities_mode`,
 `skills_catalog_token_budget`, and ordered

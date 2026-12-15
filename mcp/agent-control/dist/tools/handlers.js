@@ -10,13 +10,7 @@ export async function handleTool(controller, name, input, signal) {
         case "agent_definition_list": return agentDefinitions.list(input);
         case "agent_definition_get": return agentDefinitions.get(input);
         case "agent_definition_inventory": return agentDefinitions.inventory(input);
-        case "agent_definition_configure": {
-            const { admin_key, agent_token, ...request } = input;
-            return agentDefinitions.configure(request, {
-                adminKey: maybeString(admin_key),
-                agentToken: maybeString(agent_token)
-            });
-        }
+        case "agent_definition_configure": return agentDefinitions.configureFromTool(input, signal);
         case "agent_definition_delete": {
             const { admin_key, agent_token, ...request } = input;
             return agentDefinitions.delete(request, {
@@ -215,7 +209,7 @@ export async function handleTool(controller, name, input, signal) {
         case "agent_status":
             return controller.refreshAgentStatus(String(input.agent_id));
         case "agent_send_message":
-            return controller.sendMessage(String(input.agent_id), String(input.message));
+            return controller.sendMessageFromMcp(String(input.agent_id), String(input.message));
         case "agent_read_latest":
             return controller.readLatest(String(input.agent_id), maybeNumber(input.limit) ?? 1);
         case "agent_wait":

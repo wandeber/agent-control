@@ -655,6 +655,83 @@ function compileOverrides(input: {
   return result;
 }
 
+async function runtimeModelCatalogs(executable: string, cwd: string, config: JsonObject, modelResponse: JsonObject, signal?: AbortSignal) {
+  const provider = string(config.model_provider) || "openai";
+  const modelCatalogs = [{ provider, models: modelResponse }];
+  if (provider !== "openai") {
+    // A personal default provider must not hide the public Codex agent defaults.
+    // Probe that provider in a separate process; keep capability discovery on
+    // the user's effective configuration and never rewrite their config.
+    const models = await withAppServer(executable, cwd, ['model_provider="openai"'],
+      client => collectPages(client, "model/list", {}, "data"), signal);
+    modelCatalogs.push({ provider: "openai", models });
+  }
+  return modelCatalogs;
+}
+
+function codexModelInventory(config: JsonObject, catalogs: RuntimeRead["modelCatalogs"]) {
+  const configuredModels: Array<{ model: string; provider: string }> = [];
+  const addConfiguredModel = (value: JsonObject) => {
+    const model = string(value.model);
+    const provider = string(value.model_provider);
+    if (model && provider && !configuredModels.some((entry) => entry.model === model && entry.provider === provider)) {
+      configuredModels.push({ model, provider });
+    }
+  };
+  addConfiguredModel(config);
+  for (const profile of Object.values(object(config.profiles))) addConfiguredModel(object(profile));
+  for (const profile of configuredProfileModels()) addConfiguredModel(profile);
+  const defaultProvider = string(config.model_provider) || "openai";
+  const providerConfig = object(config.model_providers);
+  const providerIds = new Set([defaultProvider, ...catalogs.map(catalog => catalog.provider), ...Object.keys(providerConfig), ...configuredModels.map((entry) => entry.provider)]);
+  const nativeModels = catalogs.flatMap(catalog => array(catalog.models.data).map(object).map((row) => ({
+    id: string(row.model) || string(row.id),
+    ...(string(row.displayName) ? { display_name: string(row.displayName) } : {}),
+    model_provider: catalog.provider,
+    supported_reasoning_efforts: array(row.supportedReasoningEfforts)
+      .map((effort) => string(object(effort).reasoningEffort))
+      .filter(Boolean),
+    available: row.hidden !== true,
+    catalog_available: true,
+    run_validation_required: false
+  }))).filter((entry) => entry.id);
+  for (const configured of configuredModels) {
+    if (!nativeModels.some((entry) => entry.id === configured.model && entry.model_provider === configured.provider)) {
+      nativeModels.push({
+        id: configured.model,
+        model_provider: configured.provider,
+        supported_reasoning_efforts: [],
+        available: true,
+        catalog_available: false,
+        run_validation_required: true
+      });
+    }
+  }
+  return { nativeModels, providerIds, providerConfig };
+}
+
+// The composer only needs model discovery. Avoid enumerating plugins, loading
+// application metadata or qualifying configured workers on every chat open.
+export async function readCodexChatCatalog(cwd: string, executable?: string) {
+  const binary = resolveExecutable(executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex");
+  const signal = AbortSignal.timeout(15_000);
+  return withAppServer(binary, cwd, [], async client => {
+    const [response, models] = await Promise.all([
+      client.request("config/read", { cwd, includeLayers: false }),
+      collectPages(client, "model/list", {}, "data")
+    ]);
+    const config = object(object(response).config);
+    const catalogs = await runtimeModelCatalogs(binary, cwd, config, models, signal);
+    const { nativeModels } = codexModelInventory(config, catalogs);
+    const provider = string(config.model_provider) || "openai";
+    return {
+      models: nativeModels.filter(model => model.available && (model.model_provider === provider ||
+        model.model_provider === "openai" || model.model_provider in object(config.model_providers))),
+      provider, model: string(config.model), effort: string(config.model_reasoning_effort)
+    };
+  }, signal);
+}
+
 async function readRuntime(executable: string, cwd: string, refresh: boolean, signal?: AbortSignal): Promise<RuntimeRead> {
   return withAppServer(executable, cwd, [], async (client) => {
     const [configResponse, skillsResponse, pluginResponse, modelResponse] = await Promise.all([
@@ -668,16 +745,7 @@ async function readRuntime(executable: string, cwd: string, refresh: boolean, si
       inventoryPhase("model/list", () => collectPages(client, "model/list", {}, "data"))
     ]);
     const config = object(object(configResponse).config);
-    const provider = string(config.model_provider) || "openai";
-    const modelCatalogs = [{ provider, models: modelResponse }];
-    if (provider !== "openai") {
-      // A personal default provider must not hide the public Codex agent defaults.
-      // Probe that provider in a separate process; keep capability discovery on
-      // the user's effective configuration and never rewrite their config.
-      const models = await withAppServer(executable, cwd, ['model_provider="openai"'],
-        client => collectPages(client, "model/list", {}, "data"), signal);
-      modelCatalogs.push({ provider: "openai", models });
-    }
+    const modelCatalogs = await runtimeModelCatalogs(executable, cwd, config, modelResponse, signal);
     const skills = array(object(skillsResponse).data).flatMap((entry) => array(object(entry).skills));
     const marketplaces = array(pluginResponse.marketplaces).map(object);
     const pluginRows = marketplaces.flatMap((entry) => array(entry.plugins).map(object));
@@ -758,43 +826,7 @@ function buildInventory(executable: string, cwd: string, raw: RuntimeRead): Agen
   const mcpNames = Object.keys(mcpConfig).filter((name) => !bundledMcpNames.has(name));
   if (!mcpNames.includes(REQUIRED_AGENT_CONTROL_MCP)) mcpNames.unshift(REQUIRED_AGENT_CONTROL_MCP);
 
-  const configuredModels: Array<{ model: string; provider: string }> = [];
-  const addConfiguredModel = (value: JsonObject) => {
-    const model = string(value.model);
-    const provider = string(value.model_provider);
-    if (model && provider && !configuredModels.some((entry) => entry.model === model && entry.provider === provider)) {
-      configuredModels.push({ model, provider });
-    }
-  };
-  addConfiguredModel(config);
-  for (const profile of Object.values(object(config.profiles))) addConfiguredModel(object(profile));
-  for (const profile of configuredProfileModels()) addConfiguredModel(profile);
-  const defaultProvider = string(config.model_provider) || "openai";
-  const providerConfig = object(config.model_providers);
-  const providerIds = new Set([defaultProvider, ...raw.modelCatalogs.map(catalog => catalog.provider), ...Object.keys(providerConfig), ...configuredModels.map((entry) => entry.provider)]);
-  const nativeModels = raw.modelCatalogs.flatMap(catalog => array(catalog.models.data).map(object).map((row) => ({
-    id: string(row.model) || string(row.id),
-    ...(string(row.displayName) ? { display_name: string(row.displayName) } : {}),
-    model_provider: catalog.provider,
-    supported_reasoning_efforts: array(row.supportedReasoningEfforts)
-      .map((effort) => string(object(effort).reasoningEffort))
-      .filter(Boolean),
-    available: row.hidden !== true,
-    catalog_available: true,
-    run_validation_required: false
-  }))).filter((entry) => entry.id);
-  for (const configured of configuredModels) {
-    if (!nativeModels.some((entry) => entry.id === configured.model && entry.model_provider === configured.provider)) {
-      nativeModels.push({
-        id: configured.model,
-        model_provider: configured.provider,
-        supported_reasoning_efforts: [],
-        available: true,
-        catalog_available: false,
-        run_validation_required: true
-      });
-    }
-  }
+  const { nativeModels, providerIds, providerConfig } = codexModelInventory(config, raw.modelCatalogs);
 
   const appConfig = object(config.apps);
   const metadataById = new Map(raw.appMetadata.map((entry) => [string(entry.id), entry]));

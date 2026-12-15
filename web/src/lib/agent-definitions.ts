@@ -1,3 +1,5 @@
+import { defaultAgentName } from "../../../mcp/agent-control/src/agent-names";
+
 export interface PluginSelection {
   id: string;
   enabled: boolean;
@@ -260,13 +262,17 @@ function normalizeAgentName(value: string): string {
   return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("und");
 }
 
+export function suggestedAgentName(agents: AgentDefinition[]) {
+  return defaultAgentName("", agents.map(a => a.name));
+}
+
 export function createAgentDraft(inventory: AgentDefinitionInventoryResult, agents: AgentDefinition[]): AgentDefinitionEditable {
   const harness = "pi";
   const model = inventory.models.map(item => modelForHarness(item, harness)).find(item => item.available);
   const provider = inventory.providers.find(item => item.id === model?.model_provider && item.available)
     ?? inventory.providers.find(item => item.available);
   return {
-    name: uniqueAgentName("New agent", agents),
+    name: suggestedAgentName(agents),
     description: "",
     instructions: "",
     harness,

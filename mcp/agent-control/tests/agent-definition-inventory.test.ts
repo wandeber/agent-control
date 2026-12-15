@@ -45,6 +45,26 @@ const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); fixture.calls = []; fixture.artworkRoot = ""; fixture.remotePlugin = false; fixture.appReadFails = false; fixture.pluginHooks = []; fixture.omitSurfaceMetadata = false; fixture.remoteSkills = false; fixture.remotePluginCount = 1; fixture.delayReads = false; fixture.inFlight = 0; fixture.maxInFlight = 0; });
 
 describe("configured-agent provider inventory", () => {
+  it("saves a named MCP definition with compatible inventory defaults", async () => {
+    const root = mkdtempSync(join(tmpdir(), "agent-inventory-new-definition-")); roots.push(root);
+    vi.stubEnv("CODEX_HOME", root);
+    vi.stubEnv("CODEX_THREAD_ID", "");
+    vi.stubEnv("AGENT_CONTROL_TOKEN", "");
+    vi.stubEnv("AGENT_CONTROL_HOME", root);
+    vi.stubEnv("AGENT_CONTROL_CODEX_CLI_BIN", process.execPath);
+    vi.stubEnv("AGENT_CONTROL_PI_BIN", join(root, "missing-pi"));
+    fixture.provider = "openai";
+    const catalog = new AgentDefinitionService({} as never);
+    const { definition } = await catalog.configureFromTool({
+      operation: "create", repo_dir: root, patch: { name: "Fixture Audio Agent", harness: "codex" }
+    });
+    expect(definition).toMatchObject({ name: "Fixture Audio Agent", harness: "codex", model_provider: "openai",
+      instructions: "", description: "", capabilities_mode: "custom" });
+    expect(definition.model).toBeTruthy();
+    expect(catalog.get({ name: "Fixture Audio Agent" }).definition).toEqual(definition);
+    expect(fixture.calls.some(call => call.method === "thread/start" || call.method === "turn/start")).toBe(false);
+  });
+
   it.each([
     ["unknown hook shape", "./hooks.json", false, ["hooks"]],
     ["incomplete metadata", [], true, ["plugin_metadata"]]
