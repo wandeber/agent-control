@@ -10,5 +10,10 @@ export function initializeQuestionSchema(db: Database.Database): void {
     answers_json text, created_at text not null, answered_at text,
     unique(agent_id,generation,request_key)
   );
-  create index if not exists user_questions_pending on user_questions(state,run_id,created_at);`);
+  create index if not exists user_questions_pending on user_questions(state,run_id,created_at);
+  create table if not exists question_media (
+    question_id text not null references user_questions(question_id) on delete cascade,
+    id text primary key, source text not null, mime text not null, body blob not null
+  );
+  create index if not exists question_media_owner on question_media(question_id);`);
 }

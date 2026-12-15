@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageCircleQuestion } from "lucide-react";
-import { answerUserQuestion } from "@/lib/api";
+import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, MessageCircleQuestion } from "lucide-react";
+import { answerUserQuestion, reviewMediaUrl } from "@/lib/api";
 import { useConsoleSelection } from "./console-selection";
 import type { UserQuestionAnswers, UserQuestionRequest } from "@/lib/types";
 
@@ -46,7 +46,7 @@ export function QuestionInbox({ requests, expanded, onExpandedChange, onSelectAg
     <div className="question-inbox-body" hidden={!expanded}>
       {/* Keep each form mounted so paging and live updates preserve unfinished answers. */}
       {pending.map((request, index) => <div key={request.question_id} hidden={index !== page}>
-        <QuestionCard request={request} onSelectAgent={onSelectAgent} />
+        <QuestionCard request={request} onSelectAgent={onSelectAgent} showFiles={expanded && index === page} />
       </div>)}
     </div>
   </aside>;
@@ -56,7 +56,37 @@ export function QuestionCards({ requests, onSelectAgent }: { requests: UserQuest
   return <div className="question-cards">{requests.map(request => <QuestionCard key={request.question_id} request={request} onSelectAgent={onSelectAgent} />)}</div>;
 }
 
-function QuestionCard({ request, onSelectAgent }: { request: UserQuestionRequest; onSelectAgent?: (request: UserQuestionRequest) => void }) {
+function ReviewMedia({ request }: { request: UserQuestionRequest }) {
+  const files = request.attachments!;
+  const [selected, select] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const preview = useRef<HTMLDialogElement>(null);
+  const file = files[selected];
+  const src = reviewMediaUrl(request.question_id, file.id);
+  const player = { crossOrigin: "anonymous" as const, controls: true, preload: "metadata", "aria-label": file.name, onError: () => setFailed(true) };
+  return <section className="question-review" aria-label="Files for review">
+    <div className="review-files">{files.map((entry, index) => files.length > 1 ?
+      <button key={entry.id} type="button" aria-pressed={selected === index} onClick={() => {
+        if (selected !== index) { setFailed(false); select(index); }
+      }}>{entry.name}</button> : <strong key={entry.id}>{entry.name}</strong>)}</div>
+    {!src ? <p>Open the local Agent Control console to preview this file.</p>
+      : failed ? <p role="alert">This file could not be played or displayed. Check the format and connection.</p>
+      : file.mime.startsWith("image/") ? <>
+        <button type="button" className="review-zoom" aria-label={`Enlarge ${file.name}`} onClick={() => preview.current?.showModal()}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img crossOrigin="anonymous" src={src} alt={file.name} onError={() => setFailed(true)} /><Expand size={16}/>
+        </button>
+        <dialog ref={preview} aria-label={file.name} onClick={() => preview.current?.close()} onCancel={event => event.stopPropagation()}>
+          <button type="button" aria-label="Close preview"><X size={20}/></button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img crossOrigin="anonymous" src={src} loading="lazy" alt={file.name}/>
+        </dialog>
+      </> : file.mime.startsWith("audio/") ? <audio key={file.id} {...player} src={src}/>
+        : <video key={file.id} {...player} playsInline src={src}/>}
+  </section>;
+}
+
+function QuestionCard({ request, onSelectAgent, showFiles = true }: { request: UserQuestionRequest; onSelectAgent?: (request: UserQuestionRequest) => void; showFiles?: boolean }) {
   const { refreshCurrentScreen } = useConsoleSelection();
   const [answers, setAnswers] = useState<UserQuestionAnswers>({});
   const [submitting, setSubmitting] = useState(false);
@@ -82,6 +112,7 @@ function QuestionCard({ request, onSelectAgent }: { request: UserQuestionRequest
       <span title={request.run_title}>{request.run_title}</span>
     </div>
     <h3>{request.title}</h3>
+    {showFiles && request.attachments?.length ? <ReviewMedia request={request}/> : null}
     {request.questions.map(item => <fieldset key={item.id} disabled={!pending || submitting}>
       <legend>{item.prompt}</legend>
       {item.options?.length ? <div className="question-options">{item.options.map(option => <label key={option.id}>

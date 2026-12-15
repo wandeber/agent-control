@@ -10,10 +10,11 @@ import {
   activityMessagesPath, activityTree, conversationKey, elapsed, isCurrent, sourceNames, stateNames, type ActivityBranch, type ActivityItem,
   type ActivityPage, type ActivitySnapshot, type ActivitySource, type ActivityState
 } from "@/lib/activity";
-import { controlApiBase, fetchAgentMessages } from "@/lib/api";
+import { controlApiBase, fetchAgentMessages, fetchAgentQuestions } from "@/lib/api";
 import { NewChat, ReplyBox } from "./conversation";
 import { buildTranscript } from "@/lib/chat-transcript";
 import type { PermissionRequest } from "@/lib/types";
+import { QuestionCards } from "./user-questions";
 import { Transcript } from "./chat-transcript";
 import { useConsoleSelection } from "./console-selection";
 import { AgentCharacter, useAgentAppearances } from "./agent-character";
@@ -254,6 +255,14 @@ export function ActivityDetail({ item, onClose, onRun, permissions }: {
 }
 
 export function ActivityConversation({ item, permissions }: { item: ActivityItem; permissions?: PermissionRequest[] }) {
+  const questions = useQuery({
+    queryKey: ["agent-questions", item.agentId, !!item.questionPending], enabled: !!item.agentId, gcTime: 0,
+    queryFn: ({ signal }) => fetchAgentQuestions(item.agentId!, signal), retry: false,
+    refetchInterval: item.questionPending ? 3000 : false
+  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const pending = questions.data?.filter(question => question.state === "pending") ?? [];
+  const previous = questions.data?.filter(question => question.state !== "pending") ?? [];
   const scroll = useRef<HTMLDivElement>(null);
   const olderAnchor = useRef<{ pages: number; distance: number } | null>(null);
   const followsLatest = useRef(true);
@@ -289,7 +298,7 @@ export function ActivityConversation({ item, permissions }: { item: ActivityItem
     } else if (followsLatest.current && !olderAnchor.current) {
       pane.scrollTop = pane.scrollHeight;
     }
-  }, [data]);
+  }, [data, questions.data]);
   useEffect(() => {
     const pane = scroll.current;
     if (!pane) return;
@@ -336,6 +345,14 @@ export function ActivityConversation({ item, permissions }: { item: ActivityItem
           : isError ? <p className="activity-message-state" role="status">{data ? "Could not refresh the conversation." : "Messages unavailable."}</p>
           : !blocks.length && <p className="activity-message-state">No public messages available.</p>}
         <Transcript blocks={blocks} permissions={permissions?.filter(request => request.agent_id === item.agentId)} />
+        {previous.length > 0 && <details className="question-history" onToggle={event => setHistoryOpen(event.currentTarget.open)}>
+          <summary>Past questions and reviews ({previous.length})</summary>
+          {historyOpen && <QuestionCards requests={previous} />}
+        </details>}
+        {pending.length > 0 && <QuestionCards requests={pending} />}
+        {item.questionPending && !pending.length && !questions.isFetching && !questions.isError &&
+          <p className="activity-message-state" role="status">A question is pending in {sourceNames[item.source]}. Open the original session to answer it.</p>}
+        {questions.isError && <p role="alert">Could not load questions and reviews.</p>}
       </div>
       {awayFromLatest && <button className="activity-jump-button" type="button" aria-label="Jump to latest message"
         onClick={() => scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })}><ArrowDown size={16} /></button>}

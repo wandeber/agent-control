@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
@@ -110,6 +110,46 @@ describe("durable user questions", () => {
     expect(controller.getDashboardSnapshot(a.run.run_id).user_questions).toHaveLength(2);
     expect(controller.getDashboardSnapshot(a.run.run_id, { threadId: "requester" }).user_questions).toHaveLength(1);
   });
+  it("keeps an immutable review in the asking chat and serves only its attached media to the local UI", async () => {
+    const w = worker("Design", controller.createRun({ title: "Studio", repoDir: root, ...auth }));
+    const bytes = Buffer.from("RIFF\x18\0\0\0WAVEfmt ");
+    writeFileSync(join(root, "preview.wav"), bytes);
+    const input = { ...w.input, review_files: ["preview.wav"] };
+    const q = (await controller.askUserQuestion(input)).question;
+    writeFileSync(join(root, "preview.wav"), "a different file");
+    expect((await controller.askUserQuestion(input)).question).toEqual(q);
+    await expect(controller.askUserQuestion(w.input)).rejects.toThrow("different question");
+    expect(q.attachments).toEqual([{ name: "preview.wav", id: expect.any(String), mime: "audio/wav", size: bytes.length }]);
+    const origin = "http://localhost:3888";
+    const api = await startControlServer({ host: "localhost", port: 0, uiOrigin: origin });
+    const base = `http://localhost:${(api.server.address() as { port: number }).port}/api/control/questions`;
+    const url = `${base}/${q.question_id}/media/${q.attachments![0]!.id}`;
+    try {
+      expect((await fetch(url)).status).toBe(403);
+      expect((await fetch(url.replace(q.question_id, "another"), { headers: { origin } })).status).toBe(404);
+      const part = await fetch(url, { headers: { origin, range: "bytes=0-1" } });
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-range")).toBe(`bytes 0-1/${bytes.length}`);
+      expect(await part.text()).toBe("RI");
+      expect((await fetch(url, { headers: { origin, range: "bytes=999-" } })).status).toBe(416);
+      controller.answerConsoleQuestion(w.agent.agent_id, q.question_id, answers);
+      const history = await fetch(`${base}/list?agent_id=${w.agent.agent_id}`, { headers: { origin } });
+      expect(await history.json()).toMatchObject({ questions: [{ attachments: q.attachments, answers }] });
+      expect(Buffer.from(await (await fetch(url, { headers: { origin } })).arrayBuffer())).toEqual(bytes);
+    } finally { await api.close(); }
+  });
+
+  it("rejects links, escapes and disguised documents without leaving partial review questions", async () => {
+    const w = worker("Design", controller.createRun({ title: "Studio", repoDir: root, ...auth }));
+    writeFileSync(join(root, "demo.png"), "<html>not an image</html>");
+    writeFileSync(join(root, "picture.gif"), "GIF89a");
+    symlinkSync(root, join(root, "link"), "junction");
+    for (const file of ["../picture.gif", "link/picture.gif", "demo.png", join(root, "picture.gif")]) {
+      await expect(controller.askUserQuestion({ ...w.input, review_files: ["picture.gif", file] })).rejects.toThrow("supported media");
+    }
+    expect(controller.listUserQuestions(w.run.run_id, auth).questions).toEqual([]);
+  });
+
   it("shares durable requests with the CLI and enforces browser origin and question capability", async () => {
     const w = worker(), q = (await controller.askUserQuestion(w.input)).question;
     const get = await promisify(execFile)(process.execPath, [resolve("dist/cli.js"), "question", "get", "--question", q.question_id], { env: process.env });

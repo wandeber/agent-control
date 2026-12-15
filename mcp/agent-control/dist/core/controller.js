@@ -6564,10 +6564,14 @@ export class AgentController {
     }
     async askUserQuestion(input, signal) {
         const agent = this.requireQuestionOwner(input.agent_id, input.agent_token);
-        const question = this.userQuestions.ask(agent, { title: input.title, questions: input.questions, request_key: input.request_key });
+        const question = this.userQuestions.ask(agent, { title: input.title, questions: input.questions, request_key: input.request_key, review_files: input.review_files });
         if (input.wait !== false)
             return this.waitForUserQuestion(question.question_id, { agentToken: input.agent_token, timeoutMs: input.timeout_ms }, signal);
         return { question, wait_contract: { tool: "question_wait", arguments: { question_id: question.question_id, timeout_ms: 3_600_000 } } };
+    }
+    listConsoleQuestions(agentId) {
+        const agent = this.getAgent(agentId);
+        return this.userQuestions.list([agent.run_id]).filter(item => item.agent_id === agentId);
     }
     getUserQuestion(questionId, auth = {}) {
         const question = this.userQuestions.get(questionId);
@@ -8837,5 +8841,5 @@ function deleteRuntimePath(result, path) {
     }
 }
 function userQuestionWorkerContract(agentId) {
-    return `Agent Control user questions: your registered agent_id is ${agentId}. For a material user decision, call question_ask with this agent_id, a stable request_key, a short title, and 1–3 questions ({id,prompt,options?:[{id,label,description?}]}). The user sees them in the shared console. Use your own authenticated runtime identity; never borrow credentials. The default waits one hour and returns the user's saved answers. For independent work use wait=false, then question_wait. After timeout or interrupted transport recover this same question with question_get/question_wait; do not duplicate it or end the turn while required work remains. If these tools are unavailable, hand the question to the original conversation. Never answer for the user. A clarification is not a backend permission or flow-gate approval.`;
+    return `Agent Control user questions: your registered agent_id is ${agentId}. For a material user decision, call question_ask with this agent_id, a stable request_key, a short title, and 1–3 questions ({id,prompt,options?:[{id,label,description?}]}). For a media review, include review_files with up to three project-relative media paths. The user sees them in the shared console. Use your own authenticated runtime identity; never borrow credentials. The default waits one hour and returns the user's saved answers. For independent work use wait=false, then question_wait. After timeout or interrupted transport recover this same question with question_get/question_wait; do not duplicate it or end the turn while required work remains. If these tools are unavailable, hand the question to the original conversation. Never answer for the user. A clarification is not a backend permission or flow-gate approval.`;
 }

@@ -333,6 +333,7 @@ export interface AgentAccessSnapshot {
 export interface UserQuestionItem { id: string; prompt: string; options?: Array<{ id: string; label: string; description?: string }>; multiple?: boolean }
 export type UserQuestionAnswers = Record<string, { option_ids: string[]; text: string }>;
 export interface UserQuestionRequest {
+  attachments?: { id: string; name: string; mime: string; size: number }[];
   question_id: string; run_id: string; agent_id: string; agent_title: string; run_title: string;
   title: string; request_key: string; questions: UserQuestionItem[];
   state: "pending" | "answered" | "cancelled"; answers: UserQuestionAnswers | null;

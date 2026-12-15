@@ -1,3 +1,4 @@
+import { attachReviews, reviewFilesSchema } from "./question-media.js";
 import { z } from "zod";
 import { setTimeout as delay } from "node:timers/promises";
 import { ControllerError } from "./errors.js";
@@ -10,7 +11,7 @@ export const userQuestionItemSchema = z.object({
 }).strict().refine(item => !item.options || new Set(item.options.map(option => option.id)).size === item.options.length, "Option ids must be unique.");
 export const userQuestionContentSchema = z.object({
     title: z.string().trim().min(1).max(200), questions: z.array(userQuestionItemSchema).min(1).max(3),
-    request_key: z.string().trim().min(1).max(160)
+    review_files: reviewFilesSchema.optional(), request_key: z.string().trim().min(1).max(160)
 }).strict().refine(value => new Set(value.questions.map(item => item.id)).size === value.questions.length, "Question ids must be unique.");
 export const userQuestionAnswersSchema = z.record(z.object({
     option_ids: z.array(z.string().min(1).max(80)).max(8).default([]), text: z.string().trim().max(8000).default("")
@@ -44,7 +45,7 @@ export class UserQuestions {
       ${pendingOnly ? "and state='pending'" : ""} order by created_at, rowid`).all(JSON.stringify(runIds)).map(row => this.decode(row));
     }
     ask(agent, content) {
-        const parsed = userQuestionContentSchema.parse(content);
+        const { review_files, ...parsed } = userQuestionContentSchema.parse(content);
         return this.store.immediateTransaction(() => {
             const current = this.store.getAgent(agent.agent_id);
             const run = this.store.getRun(agent.run_id);
@@ -54,7 +55,8 @@ export class UserQuestions {
                 .get(agent.agent_id, current.work_generation, parsed.request_key);
             if (previous) {
                 const record = this.decode(previous);
-                if (record.title !== parsed.title || JSON.stringify(record.questions) !== JSON.stringify(parsed.questions))
+                const files = record.attachments ? this.store.db.prepare("select source from question_media where question_id=? order by rowid").pluck().all(record.question_id) : [];
+                if (JSON.stringify(files) !== JSON.stringify(review_files ?? []) || record.title !== parsed.title || JSON.stringify(record.questions) !== JSON.stringify(parsed.questions))
                     throw new ControllerError("This request_key already identifies a different question.", "tool_error");
                 return this.get(record.question_id);
             }
@@ -67,6 +69,10 @@ export class UserQuestions {
                 agent_title: agent.title, run_title: run.title, state: "pending", answers: null, created_at: nowIso(), answered_at: null };
             this.store.db.prepare("insert into user_questions (question_id,run_id,agent_id,generation,request_key,record_json,state,created_at) values (?,?,?,?,?,?,?,?)")
                 .run(record.question_id, record.run_id, record.agent_id, current.work_generation, record.request_key, JSON.stringify(record), record.state, record.created_at);
+            if (review_files) {
+                record.attachments = attachReviews(this.store, record.question_id, current.repo_dir ?? run.repo_dir, review_files);
+                this.store.db.prepare("update user_questions set record_json=? where question_id=?").run(JSON.stringify(record), record.question_id);
+            }
             this.emit({ runId: agent.run_id, agentId: agent.agent_id, type: "question.requested", payload: { question_id: record.question_id, title: record.title } });
             return record;
         });

@@ -1632,6 +1632,39 @@ room or chat. Pending questions also mark agent avatars, the Subagents list,
 and rooms. Users can choose an option, multiple options when requested, or
 write a free-text answer. The inbox can be collapsed without dismissing requests.
 
+For media feedback, the authenticated worker adds optional `review_files` to
+the same `question_ask` request. For example, a worker can send
+
+```json
+{
+  "agent_id": "<registered agent id>",
+  "request_key": "trailer-cut-02",
+  "title": "Trailer · Cut 02",
+  "review_files": ["exports/poster.png", "exports/cut.mp4", "exports/theme.wav"],
+  "questions": [{
+    "id": "decision",
+    "prompt": "Can I use this cut?",
+    "options": [{"id": "accept", "label": "Use this cut"}, {"id": "revise", "label": "Request changes"}]
+  }]
+}
+```
+
+Open the robot's conversation or the Full Console question inbox to inspect
+the previews and submit a choice, a comment, or both. Past questions and
+reviews remain available in the agent conversation. The local web and desktop
+consoles load media from a console-origin-only endpoint. The embedded MCP
+panel directs reviewers to the local console for playback.
+
+Attach up to three regular files totaling at most 32 MiB, relative to the
+registered agent's project or its run directory. Hidden paths, links, URLs
+and directory traversal are rejected. Supported containers include PNG, JPEG,
+GIF, WebP, MP4, MOV, WebM, M4A, MP3, WAV, Ogg and Opus. Playback depends on
+the webview's codecs. Copies stay in the local database with the question.
+Retrying a request with the same key and paths keeps the original bytes.
+Use a fresh key for a new revision. Imported transcripts do not grant file
+access. Questions raised by a harness outside Agent Control remain native to
+that harness. An indicator alone does not grant permission to answer them.
+
 Flow diagrams show declared user decisions as question diamonds with labeled
 outgoing choices, separate from work phases. Pending questions raised during
 execution attach to their recorded originating phase and attempt; reused agents

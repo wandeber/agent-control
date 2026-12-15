@@ -1,3 +1,4 @@
+import { reviewFilesSchema } from "../core/question-media.js";
 import { z } from "zod";
 import { userQuestionItemSchema, userQuestionAnswersSchema } from "../core/user-questions.js";
 import { objectSchema, stringProperty, numberProperty, booleanProperty } from "./json-schema.js";
@@ -5,7 +6,7 @@ const identity = { agent_token: z.string().min(1).optional(), admin_key: z.strin
 export const questionAskSchema = z.object({
     agent_id: z.string().min(1), agent_token: identity.agent_token,
     title: z.string().trim().min(1).max(200), request_key: z.string().trim().min(1).max(160),
-    questions: z.array(userQuestionItemSchema).min(1).max(3), wait: z.boolean().optional(),
+    review_files: reviewFilesSchema.optional(), questions: z.array(userQuestionItemSchema).min(1).max(3), wait: z.boolean().optional(),
     timeout_ms: z.number().int().positive().max(3_600_000).optional()
 }).strict();
 export const questionGetSchema = z.object({ ...identity, question_id: z.string().min(1) }).strict();
@@ -22,9 +23,11 @@ const identityProperties = {
 };
 export const QUESTION_TOOLS = [
     { name: "question_ask", schema: questionAskSchema,
-        description: "Ask the user 1–3 questions directly in Agent Control. All pending questions appear together in Full Console, with agent/room badges and in the owning chat. The authenticated agent owns this request. Use a stable request_key to retry without duplication. Default waits up to one hour and returns the user's actual answers through this same tool; wait=false returns a question_wait contract for independent work. Timeout/cancellation does not answer or discard the question: resume question_wait, never repeat it under a new key. This is clarification, not backend permission approval or a flow-decision receipt.",
+        description: "Ask the user 1–3 questions directly in Agent Control. For a file review, attach project-relative media paths in review_files and ask for a decision or written feedback. All pending questions appear together in Full Console, with agent/room badges and in the owning chat. The authenticated agent owns this request. Use a stable request_key to retry without duplication. Default waits up to one hour and returns the user's actual answers through this same tool; wait=false returns a question_wait contract for independent work. Timeout/cancellation does not answer or discard the question: resume question_wait, never repeat it under a new key. This is clarification, not backend permission approval or a flow-decision receipt.",
         inputSchema: objectSchema({ agent_id: stringProperty("This agent's registered identity."), agent_token: identityProperties.agent_token,
             title: stringProperty("Short title for the question card."), request_key: stringProperty("Stable idempotency key for this decision within the current work generation."),
+            review_files: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 1024 },
+                description: "Optional snapshots of up to 3 files (32 MiB total). Use paths relative to your registered project. PNG, JPEG, GIF, WebP, MP4, MOV, WebM, M4A, MP3, WAV, Ogg or Opus. No URLs, hidden files or links. Use a new request_key for a revised version." },
             questions: { type: "array", minItems: 1, maxItems: 3, items: objectSchema({ id: stringProperty("Stable question id."), prompt: stringProperty("Complete user-facing question."),
                     multiple: booleanProperty("Allow selecting multiple options; default single choice. Free text is always available."),
                     options: { type: "array", minItems: 1, maxItems: 8, items: objectSchema({ id: stringProperty("Stable option id."), label: stringProperty("User-facing answer."), description: stringProperty("Consequence or tradeoff.") }, ["id", "label"]) }

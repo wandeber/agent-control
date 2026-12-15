@@ -1,3 +1,4 @@
+import { serveQuestionMedia } from "./question-media-response.js";
 import { consoleQuestionAnswerSchema } from "./tools/questions.js";
 import { canvasSetSchema } from "./tools/schemas.js";
 import { randomUUID } from "node:crypto";
@@ -68,7 +69,8 @@ export async function startControlServer(options: ControlServerOptions): Promise
   });
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     if (closing) { response.writeHead(503); response.end(); return; }
-    const approvalRoute = request.url?.startsWith("/api/control/permissions/") || request.url?.startsWith("/api/control/canvas/") || request.url?.startsWith("/api/control/questions/");
+    const questionRoute = request.url?.startsWith("/api/control/questions/");
+    const approvalRoute = request.url?.startsWith("/api/control/permissions/") || request.url?.startsWith("/api/control/canvas/") || questionRoute;
     const officeRoute = request.url?.startsWith("/api/control/office") === true;
     const catalogRoute = officeRoute || request.url?.startsWith("/api/control/agent-definitions") === true;
     const activityRoute = request.url?.startsWith("/api/control/activity") === true;
@@ -81,8 +83,8 @@ export async function startControlServer(options: ControlServerOptions): Promise
       }
       response.setHeader("Access-Control-Allow-Origin", uiOrigin);
       response.setHeader("Vary", "Origin");
-      response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Agent-Control-Permission");
-      response.setHeader("Access-Control-Allow-Methods", chatRoute ? "GET, POST, OPTIONS" : activityRoute || usageRoute ? "GET, OPTIONS" : catalogRoute || options.desktop ? "GET, POST, DELETE, OPTIONS" : "POST, OPTIONS");
+      response.setHeader("Access-Control-Allow-Headers", questionRoute ? "Content-Type, X-Agent-Control-Permission, Range" : "Content-Type, X-Agent-Control-Permission");
+      response.setHeader("Access-Control-Allow-Methods", chatRoute || questionRoute ? "GET, POST, OPTIONS" : activityRoute || usageRoute ? "GET, OPTIONS" : catalogRoute || options.desktop ? "GET, POST, DELETE, OPTIONS" : "POST, OPTIONS");
     } else setCorsHeaders(response);
     if (request.method === "OPTIONS") {
       response.statusCode = 204;
@@ -199,6 +201,15 @@ export async function startControlServer(options: ControlServerOptions): Promise
         await handleAgentDefinitionApi(agentDefinitions, controller, request, response, url);
         return;
       }
+      if (questionRoute && request.method === "GET") {
+        response.setHeader("Cache-Control", "private, no-store");
+        const media = url.pathname.match(/^\/api\/control\/questions\/([^/]+)\/media\/([^/]+)$/);
+        if (media) serveQuestionMedia(store, request, response, media[1]!, media[2]!);
+        else if (url.pathname === "/api/control/questions/list") {
+          sendJson(response, 200, { questions: controller.listConsoleQuestions(url.searchParams.get("agent_id") ?? "") });
+        } else sendJson(response, 404, { error: "Question not found." });
+        return;
+      }
       if (approvalRoute && request.method === "POST") {
         const body = await readJson(request);
         if (url.pathname === "/api/control/canvas/positions") {
@@ -207,8 +218,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         }
         if (url.pathname === "/api/control/questions/access" || url.pathname === "/api/control/questions/answer") {
           const input = consoleQuestionAnswerSchema.parse(body);
-          const agent = controller.getAgent(input.agent_id);
-          const question = controller.getDashboardSnapshot(agent.run_id).user_questions?.find(item => item.question_id === input.question_id && item.agent_id === input.agent_id);
+          const question = controller.listConsoleQuestions(input.agent_id).find(item => item.question_id === input.question_id);
           if (!question) { sendJson(response, 404, { error: "Question not found for this agent." }); return; }
           const requestKey = `question:${input.question_id}`;
           if (url.pathname.endsWith("/access")) {

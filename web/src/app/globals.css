@@ -1901,3 +1901,18 @@ select {
 html:not([data-keyboard]) :is(button, [role="button"], summary, a):focus {
   outline: none !important;
 }
+
+.question-review { min-width: 0; margin-bottom: 14px; }
+.review-files { display: flex; gap: 5px; overflow-x: auto; margin: 0 -3px 4px; padding: 3px; font-size: 12px; }
+.review-files > * { flex: none; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.review-files button { padding: 5px 9px; border-radius: 6px; background: var(--raised); }
+.review-files button[aria-pressed=true] { color: white; background: #0f766e; }
+.question-review video, .question-review audio, .review-zoom { display: block; width: 100%; }
+.question-review video, .review-zoom { max-height: 34dvh; border-radius: 10px; overflow: hidden; background: #15151a; }
+.review-zoom { position: relative; cursor: zoom-in; }
+.review-zoom img { width: 100%; object-fit: contain; max-height: 34dvh; }
+.review-zoom svg, .question-review dialog button { position: absolute; top: 8px; right: 8px; padding: 7px; color: white; background: #000a; border-radius: 8px; }
+.review-zoom svg { box-sizing: content-box; }
+.question-review dialog { margin: auto; width: fit-content; max-width: 96vw; max-height: 94dvh; border: 0; border-radius: 10px; padding: 0; cursor: zoom-out; }
+.question-review dialog::backdrop { background: #100d18d9; }
+.question-review dialog img { max-width: 96vw; max-height: 94dvh; object-fit: contain; }

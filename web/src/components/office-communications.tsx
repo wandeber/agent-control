@@ -3,7 +3,7 @@
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import {
   AppWindow, Archive, ArrowDown, ArrowLeft, ArrowRight, ChartNoAxesColumn, ChevronDown, Crown, ExternalLink, Footprints, Hash, LockKeyhole,
-  Mail, MessagesSquare, MoreHorizontal, Plus, Search, SendHorizontal, SquarePen, UserRound, UsersRound, X
+  Mail, MessageCircleQuestion, MessagesSquare, MoreHorizontal, Plus, Search, SendHorizontal, SquarePen, UserRound, UsersRound, X
 } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { conversationKey, isCurrent, sourceNames, stateNames, type ActivityItem } from "@/lib/activity";
@@ -395,7 +395,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
         <span>{name}</span>
         <small title={[item.model, sourceNames[item.source], stateNames[item.state], item.project].filter(Boolean).join(" · ")}>{context} · {stateNames[item.state]}</small>
       </span>
-      {isCurrent(item.state) && <span className={styles.sessionSignal} data-state={item.state} aria-hidden="true" />}
+      {item.questionPending ? <MessageCircleQuestion aria-label="Pending question" size={16}/> : isCurrent(item.state) && <span className={styles.sessionSignal} data-state={item.state} aria-hidden="true" />}
     </button>;
   }
 

@@ -475,6 +475,18 @@ interface McpRefreshPayload {
   log: AgentLogTail | null;
 }
 
+export function reviewMediaUrl(questionId: string, id: string) {
+  if (shouldTryMcpApp()) return null;
+  return `${controlApiBase()}/api/control/questions/${encodeURIComponent(questionId)}/media/${encodeURIComponent(id)}`;
+}
+
+export async function fetchAgentQuestions(agentId: string, signal: AbortSignal): Promise<UserQuestionRequest[]> {
+  if (shouldTryMcpApp()) return [];
+  const response = await fetch(`${controlApiBase()}/api/control/questions/list?agent_id=${encodeURIComponent(agentId)}`, { signal });
+  if (!response.ok) throw new Error("Could not load questions and reviews.");
+  return (await response.json()).questions;
+}
+
 export async function answerUserQuestion(request: UserQuestionRequest, answers: UserQuestionAnswers): Promise<UserQuestionRequest> {
   const client = await getMcpAppClient();
   const input = { agent_id: request.agent_id, question_id: request.question_id, answers };
