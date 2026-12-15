@@ -248,6 +248,7 @@ fn sync_titlebar(window: &tauri::Window) -> tauri::Result<()> {
 }
 
 fn main() {
+    service::trace("initializing Tauri");
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -257,6 +258,7 @@ fn main() {
     let app = builder
         .manage(Online(AtomicBool::new(false)))
         .setup(|app| {
+            service::trace("initializing workspace");
             let ports = Ports::from_env()?;
             // Only the main workspace at this instance's guarded console URL
             // needs the two gestures implemented by data-tauri-drag-region.
@@ -270,7 +272,9 @@ fn main() {
                     .permission("core:window:allow-internal-toggle-maximize"),
             )?;
             install_menus(app.handle())?;
+            service::trace("opening workspace webview");
             let window = create_window(app.handle(), ports, None)?;
+            service::trace("workspace webview ready");
             #[cfg(target_os = "macos")]
             sync_titlebar(&window.as_ref().window())?;
             service::supervise(window, ports)?;

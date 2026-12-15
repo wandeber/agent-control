@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +32,7 @@ const inherited = ["PATH", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PA
   "COMPUTERNAME", "USERDOMAIN", "PROCESSOR_ARCHITECTURE", "TEMP", "TMP", "TMPDIR", "LANG", "USER", "USERNAME", "LOGNAME"];
 const env = {
   ...Object.fromEntries(inherited.filter(key => process.env[key]).map(key => [key, process.env[key]])),
-  AGENT_CONTROL_DESKTOP_PORT: String(web), AGENT_CONTROL_DESKTOP_API_PORT: String(api),
+  AGENT_CONTROL_DESKTOP_PORT: String(web), AGENT_CONTROL_DESKTOP_API_PORT: String(api), AGENT_CONTROL_DESKTOP_TRACE: "1",
   APPDATA: join(home, "Roaming"),
   HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "Local"), XDG_DATA_HOME: join(home, "data"),
   AGENT_CONTROL_HOME: home, AGENT_CONTROL_DB: join(home, "state.sqlite"), CODEX_HOME: join(home, ".codex"),
@@ -59,8 +59,9 @@ if (windows) {
 // A test instance must not restore windows from a previous macOS app session.
 const args = windows ? [] : ["-ApplePersistenceIgnoreState", "YES"];
 const app = spawn(join(bin, windows ? "agent-control-desktop.exe" : "agent-control-desktop"), args, {
-  env, cwd: home, stdio: "inherit"
+  env, cwd: home, stdio: ["ignore", "inherit", "pipe"]
 });
+app.stderr.pipe(process.stderr);
 const exited = once(app, "exit");
 const origin = "http://localhost:" + web;
 const control = "http://localhost:" + api + "/api/control";
@@ -69,7 +70,7 @@ async function office(...args) {
     { env, cwd: home, timeout: 35_000, windowsHide: true });
   return JSON.parse(stdout);
 }
-async function waitForReady(check, timeout = 60_000) {
+async function waitForReady(check, timeout = windows ? 90_000 : 60_000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     assert.equal(app.exitCode ?? app.signalCode, null, "Desktop exited before the smoke test completed.");
@@ -77,11 +78,10 @@ async function waitForReady(check, timeout = 60_000) {
     await delay(500);
   }
   if (windows) {
-    const report = await execute(join(env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
-      ["-NoProfile", "-NonInteractive", "-Command", `
-        Get-Process -Id ${app.pid} | Select-Object ProcessName,Responding,MainWindowTitle
-        Get-CimInstance Win32_Process -Filter 'ParentProcessId=${app.pid}' | Select-Object -ExpandProperty Name
-      `], { env, timeout: 10000 }).catch(() => null);
+    console.error("WebView2 profile created:", (await readdir(env.WEBVIEW2_USER_DATA_FOLDER).catch(() => [])).length > 0);
+    console.error("Service database created:", (await readdir(home)).includes("state.sqlite"));
+    const report = await execute(join(env.SystemRoot, "System32/tasklist.exe"),
+      ["/FI", "PID eq " + app.pid, "/FO", "LIST"], { timeout: 10000 }).catch(() => null);
     if (report) console.error(report.stdout);
   }
   throw new Error("The packaged desktop app did not become ready.");

@@ -65,10 +65,23 @@ impl Ports {
 
 pub struct Online(pub AtomicBool);
 
+pub fn trace(stage: &str) {
+    if env::var_os("AGENT_CONTROL_DESKTOP_TRACE").is_some() {
+        eprintln!("Desktop startup: {stage}");
+    }
+}
+
 fn command(resources: PathBuf, ports: Ports) -> io::Result<Command> {
     let exe = env::current_exe()?;
     let bin = exe.parent().unwrap();
-    let root = resources.join("control");
+    // NSIS installs the service beside the executable. Tauri's canonical
+    // resource path can have a Windows device prefix unsuitable for Node.
+    let root = if cfg!(windows) {
+        bin
+    } else {
+        resources.as_path()
+    }
+    .join("control");
     #[cfg(debug_assertions)]
     let root = if root.join("service.mjs").is_file() {
         root
@@ -111,12 +124,16 @@ fn command(resources: PathBuf, ports: Ports) -> io::Result<Command> {
     command
         .current_dir(&root)
         .env("PATH", env::join_paths(paths).map_err(io::Error::other)?)
-        .arg(root.join("service.mjs"))
+        .arg("service.mjs")
         .arg(ports.web.to_string())
         .arg(ports.api.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if env::var_os("AGENT_CONTROL_DESKTOP_TRACE").is_some() {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
     // Launch as the local operator, never as the chat or worker that built the app.
     for key in [
         "CODEX_THREAD_ID",
@@ -143,19 +160,30 @@ pub fn supervise(window: WebviewWindow, ports: Ports) -> tauri::Result<()> {
             let start = Instant::now();
             let online = window.state::<Online>();
             let mut busy = false;
-            if let Ok(mut child) = command(resources.clone(), ports).and_then(|mut c| c.spawn()) {
+            let spawned = command(resources.clone(), ports).and_then(|mut c| c.spawn());
+            if let Ok(mut child) = spawned {
+                trace("spawned local service");
                 let reader = BufReader::new(child.stdout.take().unwrap());
                 for line in reader.lines().map_while(Result::ok) {
                     if line == "ready" {
+                        trace("local service ready");
                         online.0.store(true, Ordering::Release);
                         if !opened {
                             opened = window.navigate(ports.url()).is_ok();
                         }
                     } else if line == "busy" {
                         busy = true;
+                        trace("local port in use");
                     }
                 }
-                let _ = child.wait();
+                if let Ok(status) = child.wait() {
+                    trace(&format!("local service exited ({status})"));
+                }
+            } else if let Err(error) = spawned {
+                trace(&format!(
+                    "failed to launch local service ({})",
+                    error.kind()
+                ));
             }
             online.0.store(false, Ordering::Release);
             if !opened {

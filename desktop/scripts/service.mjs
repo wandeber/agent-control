@@ -28,6 +28,7 @@ try {
   process.stdin.once("end", stop).resume();
   process.stdout.write("ready\n");
 } catch (error) {
+  if (process.env.AGENT_CONTROL_DESKTOP_TRACE) console.error("Service startup failed", error.code ?? error.name);
   process.stdout.write(error.code === "EADDRINUSE" ? "busy\n" : "failed\n");
   await stop();
 }
