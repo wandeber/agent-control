@@ -4,6 +4,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unl
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentRuntimeDir, defaultControlHome } from "../core/paths.js";
+import { findExecutable } from "../core/executables.js";
 import { ControllerError } from "../core/errors.js";
 const CAPABILITIES = {
     canStart: true,
@@ -35,7 +36,6 @@ export class OpenCodeServerAdapter {
         const metadataFile = join(runtimeDir, "opencode-launch.json");
         const expectedArtifacts = input.expectedArtifacts ?? [];
         const attachments = input.attachments ?? [];
-        assertOpenCodeAvailable();
         const serverEnsure = await ensureServerReachable(server);
         for (const attachment of attachments) {
             if (!existsSync(attachment)) {
@@ -109,7 +109,6 @@ export class OpenCodeServerAdapter {
     async sendMessage(handle, message) {
         const data = parseHandle(handle);
         const model = parseOpenCodeModel(data.model);
-        assertOpenCodeAvailable();
         await ensureServerReachable(data.server);
         const sessionId = data.sessionId ?? (await findSessionId(data));
         if (!sessionId) {
@@ -308,10 +307,10 @@ function requiredString(value, field) {
     }
     return value;
 }
-function assertOpenCodeAvailable() {
-    const result = spawnSync("opencode", ["--version"], { encoding: "utf8" });
+function assertOpenCodeAvailable(executable) {
+    const result = spawnSync(executable, ["--version"], { encoding: "utf8", windowsHide: true });
     if (result.error || result.status !== 0) {
-        throw new ControllerError("opencode CLI is not available on PATH.", "backend_unavailable", {
+        throw new ControllerError("Could not run the OpenCode executable.", "backend_unavailable", {
             error: result.error?.message,
             status: result.status,
             stderr: result.stderr
@@ -332,7 +331,7 @@ async function ensureServerReachable(server) {
     if (!localServer) {
         throw new ControllerError("OpenCode server is unreachable.", "backend_unavailable", { server });
     }
-    const started = startLocalServer(server, localServer);
+    const started = await startLocalServer(server, localServer);
     const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {
         if (await isServerReachable(server)) {
@@ -373,19 +372,36 @@ function parseLocalServer(server) {
         port
     };
 }
-function startLocalServer(server, localServer) {
+async function startLocalServer(server, localServer) {
+    const command = process.env.AGENT_CONTROL_OPENCODE_BIN ?? "opencode";
+    const executable = process.platform === "win32" ? findExecutable(command) : command;
+    if (!executable)
+        throw new ControllerError("OpenCode executable is unavailable. Set AGENT_CONTROL_OPENCODE_BIN to the installed native executable or start the server in OpenCode.", "backend_unavailable", { server });
+    // Only a locally started server needs a CLI. Check the same binary we will launch.
+    assertOpenCodeAvailable(executable);
     const serverDir = join(defaultControlHome(), "servers");
     mkdirSync(serverDir, { recursive: true });
     const safePort = localServer.port.replace(/[^0-9]/g, "") || "unknown";
     const logFile = join(serverDir, `opencode-${safePort}.log`);
     const pidFile = join(serverDir, `opencode-${safePort}.pid`);
     const fd = openSync(logFile, "a");
-    const child = spawn("opencode", ["serve", "--hostname", localServer.hostname, "--port", localServer.port], {
-        detached: true,
-        stdio: ["ignore", fd, fd]
-    });
+    let child;
+    try {
+        child = spawn(executable, ["serve", "--hostname", localServer.hostname, "--port", localServer.port], {
+            detached: true, windowsHide: true, stdio: ["ignore", fd, fd]
+        });
+        await new Promise((ready, failed) => {
+            child.once("spawn", ready);
+            child.once("error", failed);
+        });
+    }
+    catch (error) {
+        throw new ControllerError(`Could not start OpenCode: ${error instanceof Error ? error.message : String(error)}`, "backend_unavailable", { server });
+    }
+    finally {
+        closeSync(fd);
+    }
     child.unref();
-    closeSync(fd);
     writeFileSync(pidFile, `${child.pid ?? ""}\n`, "utf8");
     writeFileSync(join(serverDir, `opencode-${safePort}.json`), JSON.stringify({ server, pid: child.pid, logFile, startedAt: new Date().toISOString() }, null, 2), "utf8");
     return { pid: child.pid, logFile };
@@ -594,12 +610,12 @@ function guessMimeType(path) {
     return "text/plain";
 }
 function signalProcessTree(pid, signal) {
-    try {
-        process.kill(-pid, signal);
-        return;
-    }
-    catch {
-        // Fall back to the direct process when the process group is unavailable.
+    if (process.platform !== "win32") {
+        try {
+            process.kill(-pid, signal);
+            return;
+        }
+        catch { /* The process group is unavailable. */ }
     }
     try {
         process.kill(pid, signal);

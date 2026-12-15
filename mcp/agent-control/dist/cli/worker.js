@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseDurationMs } from "../core/duration.js";
 import { defaultControlHome } from "../core/paths.js";
 import { defaultWorkerBackend } from "../core/harnesses.js";
-import { collect, DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_OPENCODE_SERVER, DEFAULT_TERMINAL_SUBSCRIPTION_EVENTS, DEFAULT_WORKER_START_TIMEOUT_MS, DEFAULT_WORKER_WATCH_INTERVAL_MS, DEFAULT_WORKER_WATCH_TIMEOUT_MS, parseIntOption, requireOption, resolveAgentctlPath, uniqueStrings, withTimeout } from "./shared.js";
+import { collect, DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_OPENCODE_SERVER, DEFAULT_TERMINAL_SUBSCRIPTION_EVENTS, DEFAULT_WORKER_START_TIMEOUT_MS, DEFAULT_WORKER_WATCH_INTERVAL_MS, DEFAULT_WORKER_WATCH_TIMEOUT_MS, parseIntOption, requireOption, agentctlInvocation, uniqueStrings, withTimeout } from "./shared.js";
 const WORKER_HANDOFF_TOKEN_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/;
 const MAX_WORKER_INPUT_HANDOFFS = 16;
 const MAX_WORKER_INPUT_HANDOFF_PAYLOAD_BYTES = 16 * 1024;
@@ -346,7 +346,9 @@ export function startDetachedWatch(options) {
     if (options.thenGoalId) {
         args.push("--then-goal-id", options.thenGoalId, "--goal-result-file", goalResultFile);
     }
-    const child = spawn(resolveAgentctlPath(), args, {
+    const [executable, commandArgs] = agentctlInvocation(args);
+    const child = spawn(executable, commandArgs, {
+        windowsHide: true,
         detached: true,
         env: process.env,
         stdio: "ignore"

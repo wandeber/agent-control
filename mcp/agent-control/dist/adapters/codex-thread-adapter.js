@@ -8,7 +8,9 @@ import { sessionUsage } from "./codex-session.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createCodexSocketProxy, defaultCodexControlSocket } from "./codex-socket.js";
+import { desktopCodexBinary, findExecutable, requireCodexExecutable } from "../core/executables.js";
 import WebSocket from "ws";
 import { ControllerError } from "../core/errors.js";
 import { codexThreadActivity } from "../core/agent-activity.js";
@@ -16,9 +18,7 @@ import { defaultStatePath } from "../core/paths.js";
 import { CODEX_REALTIME_CONTENT_NOTIFICATIONS, CODEX_VOICE_PING, CodexVoicePresence } from "./codex-voice-presence.js";
 const DEFAULT_APP_SERVER_URL = "unix://";
 const DEFAULT_STDIO_COMMAND = "codex app-server";
-const DEFAULT_DESKTOP_CODEX_BINARY = "/Applications/ChatGPT.app/Contents/Resources/codex";
-const DEFAULT_DESKTOP_CODEX_COMMAND = `${DEFAULT_DESKTOP_CODEX_BINARY} app-server`;
-const DEFAULT_UNIX_SOCKET_PATH = join(process.env.HOME ?? "", ".codex/app-server-control/app-server-control.sock");
+const DEFAULT_DESKTOP_CODEX_COMMAND = `${desktopCodexBinary} app-server`;
 const connectionRecovery = new ConnectionRecovery();
 const TURN_START_TIMEOUT_MS = 3_000;
 const ROLLOUT_COMPATIBILITY_ERROR = /does not start with session metadata/i;
@@ -783,7 +783,9 @@ export class CodexAppServerClient {
         if (!this.ownedProcesses.has(child))
             return;
         try {
-            if (typeof this.stdioCommand === "object" && this.stdioCommand.detached && child.pid)
+            if (process.platform === "win32" && signal === "SIGTERM")
+                child.stdin.end();
+            else if (process.platform !== "win32" && typeof this.stdioCommand === "object" && this.stdioCommand.detached && child.pid)
                 process.kill(-child.pid, signal);
             else
                 child.kill(signal);
@@ -824,19 +826,24 @@ export class CodexAppServerClient {
         this.socket?.send(JSON.stringify(payload));
     }
     resolveStdioCommand() {
-        return this.stdioCommand ?? process.env.CODEX_APP_SERVER_STDIO_COMMAND ??
-            process.env.CODEX_APP_SERVER_COMMAND ?? DEFAULT_STDIO_COMMAND;
+        const configured = this.stdioCommand ?? process.env.CODEX_APP_SERVER_STDIO_COMMAND ?? process.env.CODEX_APP_SERVER_COMMAND;
+        if (configured !== undefined || process.platform !== "win32")
+            return configured ?? DEFAULT_STDIO_COMMAND;
+        return { executable: requireCodexExecutable(), args: ["app-server"] };
     }
     async connectStdio() {
         const command = this.resolveStdioCommand();
-        const [bin, ...args] = typeof command === "string" ? splitCommand(command) : [command.executable, ...command.args];
+        const [requested, ...args] = typeof command === "string" ? splitCommand(command) : [command.executable, ...command.args];
+        const bin = process.platform === "win32" ? findExecutable(requested ?? "") : requested;
         if (!bin) {
-            throw new ControllerError("Codex app-server stdio command is empty.", "backend_unavailable", {
+            throw new ControllerError("Codex app-server stdio executable is unavailable.", "backend_unavailable", {
                 appServerUrl: this.url
             });
         }
         await new Promise((resolve, reject) => {
-            const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], ...(typeof command === "object" ? { cwd: command.cwd, detached: command.detached } : {}) });
+            const detached = process.platform !== "win32" && typeof command === "object" && command.detached;
+            const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached,
+                cwd: typeof command === "object" ? command.cwd : undefined });
             const exit = new Promise(done => { child.once("close", () => { this.ownedProcesses.delete(child); done(); }); });
             this.ownedProcesses.set(child, exit);
             const timeout = setTimeout(() => {
@@ -846,6 +853,7 @@ export class CodexAppServerClient {
                     command
                 }));
             }, 5000);
+            child.stdin.on("error", () => { });
             child.stdout.on("data", (chunk) => { if (this.process === child)
                 this.handleProcessStdout(String(chunk)); });
             child.stderr.on("data", (chunk) => {
@@ -853,7 +861,7 @@ export class CodexAppServerClient {
             });
             child.once("spawn", () => {
                 clearTimeout(timeout);
-                if (typeof command === "object" && command.detached && child.pid)
+                if (detached && child.pid)
                     this.ownedGroups.add(child.pid);
                 this.process = child;
                 resolve();
@@ -937,9 +945,15 @@ export class CodexAppServerClient {
     async openUnixSocket() {
         const socketPath = resolveUnixSocketPath(this.url);
         await new Promise((resolve, reject) => {
-            const socket = new WebSocket(`ws+unix://${socketPath}:/`, {
+            const windows = process.platform === "win32";
+            if (windows && !existsSync(socketPath)) {
+                reject(new ControllerError("ENOENT: The Codex control socket does not exist.", "backend_unavailable", { socketPath }));
+                return;
+            }
+            const socket = new WebSocket(windows ? "ws://localhost/" : `ws+unix://${socketPath}:/`, {
                 // Codex control sockets reject a WebSocket compression extension offer.
-                perMessageDeflate: false
+                perMessageDeflate: false,
+                ...(windows ? { createConnection: () => createCodexSocketProxy(requireCodexExecutable(), socketPath) } : {})
             });
             const timeout = setTimeout(() => {
                 socket.close();
@@ -1048,8 +1062,10 @@ function splitCommand(command) {
 }
 function resolveUnixSocketPath(url) {
     if (url === "unix://") {
-        return DEFAULT_UNIX_SOCKET_PATH;
+        return defaultCodexControlSocket();
     }
+    if (process.platform === "win32")
+        return fileURLToPath(url.replace(/^unix:/, "file:"));
     return url.slice("unix://".length);
 }
 function parseOptionalHandle(value) {
@@ -1190,7 +1206,7 @@ function resolveCompatibilityStdioCommand() {
     // Codex Desktop can advance its rollout format ahead of the standalone CLI
     // app-server. On macOS, use the bundled Desktop binary for that compatibility
     // retry when the persistent Unix app-server cannot parse the thread history.
-    if (existsSync(DEFAULT_DESKTOP_CODEX_BINARY)) {
+    if (process.platform === "darwin" && existsSync(desktopCodexBinary)) {
         return DEFAULT_DESKTOP_CODEX_COMMAND;
     }
     const configuredCommand = process.env.CODEX_APP_SERVER_STDIO_COMMAND ?? process.env.CODEX_APP_SERVER_COMMAND;
@@ -1293,7 +1309,8 @@ function timestampFromSeconds(value) {
 let daemonStart;
 function startDefaultDaemon() {
     return daemonStart ??= new Promise((resolveStart, rejectStart) => {
-        const child = spawn("codex", ["app-server", "daemon", "start"], { stdio: "ignore" });
+        const executable = process.platform === "win32" ? requireCodexExecutable() : "codex";
+        const child = spawn(executable, ["app-server", "daemon", "start"], { stdio: "ignore", windowsHide: true });
         const timer = setTimeout(() => {
             child.kill();
             rejectStart(new ControllerError("Timed out starting the local Codex app-server daemon.", "backend_unavailable"));

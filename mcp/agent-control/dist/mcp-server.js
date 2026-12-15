@@ -180,13 +180,18 @@ export function createMcpSession(controller, store) {
             additionalProperties: false
         }
     };
+    const consoleTarget = {
+        type: "string", enum: ["desktop", "browser"],
+        description: "Select the visible desktop window or browser console. Omit to use the focused or only visible console."
+    };
     const BROWSER_OFFICE_TOOLS = [{
             name: "navigate_agent_control_office",
-            description: "Show the building, a department, an agent conversation or the company conversation workspace in the operator's open local Agent Control browser console. Use exact names or IDs. If several browser tabs or destinations match, the result tells you how to narrow the selection. Only an applied result confirms the browser displayed the view.",
+            description: "Show the building, a department, an agent conversation or the company conversation workspace in an open local Agent Control console. Use exact names or IDs. Only an applied result confirms the console displayed the view.",
             inputSchema: {
                 type: "object",
                 properties: {
                     view: { enum: ["building", "department", "agent_chat", "company_chat"], type: "string" },
+                    console: consoleTarget,
                     company: { type: "string", description: "Exact company name or ID. Use the ID 'company' for General. Omit for the current workspace in building and company_chat." },
                     department: { type: "string", description: "Exact department name or ID, required for department." },
                     agent: { type: "string", description: "Exact agent conversation name, conversation ID or Agent Control agent ID, required for agent_chat." }
@@ -196,8 +201,8 @@ export function createMcpSession(controller, store) {
             }
         }, {
             name: "reload_agent_control_console",
-            description: "Reload the operator's open local Agent Control browser console from the version currently served and restore its view where available. Does not rebuild, restart or open a console. Only an applied result confirms a new browser document restored the view.",
-            inputSchema: { type: "object", properties: {}, additionalProperties: false }
+            description: "Reload the open local Agent Control console from the version currently served and restore its view where available. Does not rebuild, restart or open a console. Only an applied result confirms a new document restored the view.",
+            inputSchema: { type: "object", properties: { console: consoleTarget }, additionalProperties: false }
         }];
     const server = new Server({
         name: "agent_control",
@@ -273,13 +278,16 @@ export function createMcpSession(controller, store) {
                 if (name === "navigate_agent_control_office" || name === "reload_agent_control_console") {
                     const result = await withMcpCaller(request.params._meta, async () => {
                         requireLocalOperator("Browser console commands");
-                        const args = request.params.arguments ?? {};
+                        const { console: target, ...args } = request.params.arguments ?? {};
+                        if (target !== undefined && target !== "desktop" && target !== "browser") {
+                            throw new ControllerError("Choose desktop or browser.", "validation");
+                        }
                         if (name === "navigate_agent_control_office") {
-                            return dispatchOfficeConsoleCommand({ action: "navigate", destination: officeDestinationSchema.parse(args) }, cancellation);
+                            return dispatchOfficeConsoleCommand({ action: "navigate", destination: officeDestinationSchema.parse(args) }, cancellation, target);
                         }
                         if (Object.keys(args).length)
-                            throw new ControllerError("Reload does not accept arguments.", "validation");
-                        return dispatchOfficeConsoleCommand({ action: "reload" }, cancellation);
+                            throw new ControllerError("Reload only accepts a console selector.", "validation");
+                        return dispatchOfficeConsoleCommand({ action: "reload" }, cancellation, target);
                     });
                     return jsonResult(result);
                 }

@@ -1,3 +1,4 @@
+import { requireCodexExecutable } from "../core/executables.js";
 import { executionHarness } from "../core/harnesses.js";
 import { toolActivity } from "../core/tool-activity.js";
 import { readCodexSession, sessionUsage } from "./codex-session.js";
@@ -105,7 +106,7 @@ export class CodexCliAdapter implements AgentAdapter {
     if (!configured && typeof modelProvider === "string") data.model_provider_override = modelProvider;
     data.reasoning_effort = configured?.reasoning_effort ?? data.reasoning_effort;
     data.logFile = join(data.dir, "stderr.log");
-    data.executable = configured?.executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex";
+    data.executable = configured?.executable ?? (process.platform === "win32" ? requireCodexExecutable() : process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex");
     if (typeof input.metadata?.permission_db_path === "string" && input.metadata.permission_db_path !== ":memory:") {
       data.access_agent_id = input.agent.agent_id; data.access_db_path = input.metadata.permission_db_path;
     }
@@ -201,7 +202,7 @@ export class CodexCliAdapter implements AgentAdapter {
     const env = { ...process.env };
     delete env.AGENT_CONTROL_TOKEN; delete env.AGENT_CONTROL_ADMIN_KEY;
     if (existsSync(join(data.dir, "credential"))) env.AGENT_CONTROL_TOKEN = readFileSync(join(data.dir, "credential"), "utf8");
-    const child = spawn(process.execPath, [runner, "--supervise", data.dir], { detached: true, stdio: "ignore", env });
+    const child = spawn(process.execPath, [runner, "--supervise", data.dir], { detached: true, stdio: "ignore", env, windowsHide: true });
     await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
     child.unref();
     if (initial) {

@@ -100,6 +100,10 @@ export class AgentController {
             }
             return delay;
         });
+        // Opening or reconnecting a desktop window must not claim abandoned turns,
+        // re-dispatch wakeups or repeat a stop already in progress in the main runtime.
+        if (options.interactiveOnly)
+            return;
         // A process may die after persisting an adapter invocation boundary but
         // before recording its response. Expired owners become ambiguity once at
         // startup; linked deliveries are released from process ownership without

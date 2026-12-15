@@ -21,8 +21,8 @@ const configurationTools = new Set([
 
 const commands = {
   mcp: { args: ["TOOL"], options: { "input-file": { type:"string" } } },
-  navigate: { args: ["VIEW"], options: { company: { type:"string" }, department: { type:"string" }, agent: { type:"string" } } },
-  reload: { args: [] },
+  navigate: { args: ["VIEW"], options: { console: { type:"string" }, company: { type:"string" }, department: { type:"string" }, agent: { type:"string" } } },
+  reload: { args: [], options: { console: { type:"string" } } },
   list: { args: [] },
   agents: { args: [] },
   status: { args: ["COMPANY_ID"] },
@@ -65,8 +65,8 @@ function help() {
 
   mcp TOOL [--input-file FILE]
   navigate building|department|agent_chat|company_chat [--company NAME_OR_ID]
-           [--department NAME_OR_ID] [--agent NAME_OR_ID]
-  reload
+           [--department NAME_OR_ID] [--agent NAME_OR_ID] [--console desktop|browser]
+  reload [--console desktop|browser]
   list
   agents
   status COMPANY_ID
@@ -355,9 +355,9 @@ async function run({ name, positionals, values }) {
     return mcpCommand(first, args);
   }
   if (name === "navigate") return mcpCommand("navigate_agent_control_office", {
-    view: first, company: values.company, department: values.department, agent: values.agent
+    view: first, company: values.company, department: values.department, agent: values.agent, console: values.console
   });
-  if (name === "reload") return mcpCommand("reload_agent_control_console", {});
+  if (name === "reload") return mcpCommand("reload_agent_control_console", { console: values.console });
   const id = ["list", "agents", "save", "appearance"].includes(name) ? undefined : requireId(first, "Company ID");
   const departmentId = ["assign", "posts", "post"].includes(name) ? requireId(second, "Department ID") : undefined;
   const member = await checkCaller(name, id, departmentId);

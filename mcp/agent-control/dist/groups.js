@@ -47,12 +47,14 @@ const terminal = new Set(["completed", "failed", "stopped", "blocked"]);
 export class GroupService {
     store;
     service;
+    defaultDirectory;
     tasks = new Set();
     shutdown = new AbortController();
     channels;
-    constructor(store, service) {
+    constructor(store, service, defaultDirectory = process.cwd()) {
         this.store = store;
         this.service = service;
+        this.defaultDirectory = defaultDirectory;
         this.channels = new OfficeChannels(store);
         store.db.exec(`
       create table if not exists office_companies(id text primary key, revision integer not null, data text not null);
@@ -74,7 +76,7 @@ export class GroupService {
     }
     list() {
         const rows = this.store.db.prepare("select data from office_companies order by rowid").all();
-        return { companies: rows.map(row => JSON.parse(row.data)), directory: process.cwd() };
+        return { companies: rows.map(row => JSON.parse(row.data)), directory: this.defaultDirectory };
     }
     save(input) {
         const patch = parse(companySchema, input);

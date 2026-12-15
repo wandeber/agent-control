@@ -3,6 +3,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { isAbsolute, resolve } from "node:path";
 import { json } from "node:stream/consumers";
 import { label, record } from "./local.js";
+import { sameNativePath } from "../core/paths.js";
 
 interface ChamberModel {
   id: string;
@@ -176,7 +177,7 @@ export async function sendChamberChat(input: {
     } else {
       session = await readSession(sessionId);
     }
-    if (!session.directory || resolve(session.directory) !== directory) {
+    if (!session.directory || !sameNativePath(resolve(session.directory), directory)) {
       throw new Error("OpenChamber returned a conversation in a different project.");
     }
     if (input.sessionId !== undefined) {

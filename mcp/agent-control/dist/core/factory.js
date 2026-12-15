@@ -3,7 +3,7 @@ import { SqliteStore } from "../storage/sqlite-store.js";
 import { AgentController } from "./controller.js";
 import { LocalCredentialStore } from "./local-credential-store.js";
 import { credentialsRoot, defaultStatePath } from "./paths.js";
-export function createController(dbPath = defaultStatePath()) {
+export function createController(dbPath = defaultStatePath(), options = {}) {
     const store = new SqliteStore(dbPath);
     const credentialStore = new LocalCredentialStore(store, credentialsRoot(dbPath));
     // Startup cleanup is intentionally bounded and best-effort. Unsafe or
@@ -13,9 +13,9 @@ export function createController(dbPath = defaultStatePath()) {
     // An in-memory SQLite authority is intentionally ephemeral (primarily tests
     // and schema probes) and must never invalidate credentials belonging to the
     // user's persistent controller database.
-    if (dbPath !== ":memory:") {
+    if (dbPath !== ":memory:" && !options.interactiveOnly) {
         credentialStore.cleanupStaleCredentials();
     }
-    const controller = new AgentController(store, createDefaultAdapterRegistry(), credentialStore);
+    const controller = new AgentController(store, createDefaultAdapterRegistry(), credentialStore, options);
     return { controller, store, credentialStore };
 }

@@ -2989,6 +2989,24 @@ describe("AgentController", () => {
     restartedStore.close();
   });
 
+  it("leaves a pending stop to the primary runtime when a companion console connects", async () => {
+    const run = controller.createRun({ title: "Shared console" });
+    const worker = controller.registerAgent({
+      runId: run.run_id, backend: "fake", title: "Busy worker",
+      backendHandle: { id: "shared-worker" }, status: "running"
+    });
+    store.updateAgent(worker.agent_id, { status: "stopping" });
+    const registry = new AdapterRegistry();
+    const adapter = new FakeAdapter();
+    registry.register(adapter);
+    const companion = new AgentController(store, registry, null, { interactiveOnly: true });
+    try {
+      await companion.drainDeliveries();
+      expect(companion.getAgent(worker.agent_id).status).toBe("stopping");
+      expect(adapter.stopped).toHaveLength(0);
+    } finally { await companion.dispose(); }
+  });
+
   it("re-drives a persisted stopping worker after restart without a start attempt", async () => {
     const run = controller.createRun({ title: "Restart durable manual cleanup", repoDir: tmp });
     const worker = controller.registerAgent({

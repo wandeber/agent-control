@@ -8,13 +8,18 @@ import { containsPath } from "../core/portable-resources.js";
 export type PiSandbox = "read_only" | "workspace";
 
 /** Pi has no native permission boundary. Sandbox the entire process tree. */
-export function piSandboxCommand(executable: string, args: string[], cwd: string, privateDirectory: string, sandbox: PiSandbox, configurationDirectory: string, artifacts: { read?: string[]; write?: string[] } = {}) {
+export function requirePiSandbox(): string {
   if (process.platform !== "darwin") {
     throw new ControllerError("Managed Pi currently requires the macOS process sandbox.", "unsupported_operation");
   }
   const command = "/usr/bin/sandbox-exec";
   try { accessSync(command, constants.X_OK); }
   catch { throw new ControllerError("The macOS process sandbox is unavailable; Pi was not started.", "unsupported_operation"); }
+  return command;
+}
+
+export function piSandboxCommand(executable: string, args: string[], cwd: string, privateDirectory: string, sandbox: PiSandbox, configurationDirectory: string, artifacts: { read?: string[]; write?: string[] } = {}) {
+  const command = requirePiSandbox();
   const quote = (value: string) => JSON.stringify(value);
   const writable = [join(privateDirectory, "sessions"), join(privateDirectory, "tmp")].map(path => realpathSync(path));
   // Pi locks credential/settings reads even when configuration is immutable.

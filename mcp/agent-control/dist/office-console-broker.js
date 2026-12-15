@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { createServer, request } from "node:http";
+import { request as secureRequest } from "node:https";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { defaultStatePath } from "./core/paths.js";
 import { officeDestinationSchema, } from "./office-console-destinations.js";
+import { discoverWindowsOfficeConsoles, listenWindowsOfficeConsole, windowsOfficeClientOptions, } from "./office-console-windows-ipc.js";
 export const OFFICE_CONSOLE_POLL = "/api/control/office-console/poll";
 const tabLifetime = 6_000;
 const commandLifetime = 18_000;
@@ -20,6 +22,7 @@ const receiptSchema = z.object({
 export const officeConsolePollSchema = pageIdentity.extend({
     visible: z.boolean(),
     focused: z.boolean(),
+    desktop: z.boolean().optional(),
     receipt: receiptSchema.optional(),
 }).strict();
 const commandSchema = z.discriminatedUnion("action", [
@@ -34,12 +37,17 @@ const unavailable = () => ({
     status: "broker_unavailable", message: "The private local Office console connection is unavailable.",
 });
 const pageKey = ({ tabId, pageId }) => tabId + "/" + pageId;
-function registry(create) {
-    const uid = process.geteuid?.();
+function stateScope() {
     const statePath = defaultStatePath();
-    if (uid === undefined || statePath === ":memory:")
-        throw new Error("The Office console requires private local IPC and a shared state file.");
-    const scope = createHash("sha256").update(realpathSync(statePath)).digest("hex").slice(0, 24);
+    if (statePath === ":memory:")
+        throw new Error("The Office console requires a shared state file.");
+    const canonical = process.platform === "win32" ? realpathSync.native(statePath) : realpathSync(statePath);
+    return createHash("sha256").update(canonical).digest("hex").slice(0, 24);
+}
+function unixRegistry(create) {
+    const uid = process.geteuid?.();
+    if (uid === undefined)
+        throw new Error("The Office console requires private local IPC.");
     // A fixed, short path accommodates the Unix socket path limit on macOS and Linux.
     const directory = join("/tmp", "agent-control-office-" + uid);
     if (create) {
@@ -55,7 +63,7 @@ function registry(create) {
     if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) {
         throw new Error("The Office console registry must be private and owned by the current user.");
     }
-    return { directory, scope, uid };
+    return { directory, uid };
 }
 async function parseBody(message) {
     const chunks = [];
@@ -68,56 +76,71 @@ async function parseBody(message) {
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-function rpc(path, operation, signal, body) {
+function rpc(endpoint, operation, signal, body) {
     return new Promise((resolve, reject) => {
-        const outgoing = request({ socketPath: path, path: operation, method: body ? "POST" : "GET", signal, agent: false }, incoming => {
+        const options = { socketPath: endpoint.path, path: operation, method: body ? "POST" : "GET", signal, agent: false };
+        const receive = (incoming) => {
             if (incoming.statusCode !== 200) {
                 incoming.resume();
                 reject(new Error("The Office console refused the local request."));
             }
             else
                 void parseBody(incoming).then(resolve, reject);
-        });
+        };
+        const outgoing = endpoint.type === "windows"
+            ? secureRequest({ ...options, ...windowsOfficeClientOptions(endpoint.key) }, receive)
+            : request(options, receive);
         outgoing.on("error", reject);
         outgoing.end(body && JSON.stringify(body));
     });
 }
+function discoverUnixOfficeConsoles(scope) {
+    const { directory, uid } = unixRegistry(false);
+    return readdirSync(directory).filter(name => new RegExp(`^${scope}-[0-9a-f]{24}\\.sock$`).test(name)).flatMap(name => {
+        const path = join(directory, name);
+        try {
+            const stat = lstatSync(path);
+            return stat.isSocket() && stat.uid === uid ? [{ type: "unix", path, stale: Date.now() - stat.mtimeMs > 60_000 }] : [];
+        }
+        catch {
+            return [];
+        }
+    });
+}
 /** Contact existing console servers for this state file without launching a browser or a server. */
-export async function dispatchOfficeConsoleCommand(command, signal) {
+export async function dispatchOfficeConsoleCommand(command, signal, target) {
     signal?.throwIfAborted();
     const input = commandSchema.parse(command);
     let entries;
     try {
-        const { directory, scope, uid } = registry(false);
-        entries = readdirSync(directory).filter(name => new RegExp(`^${scope}-[0-9a-f]{24}\\.sock$`).test(name)).flatMap(name => {
-            const path = join(directory, name);
-            try {
-                const stat = lstatSync(path);
-                return stat.isSocket() && stat.uid === uid ? [{ path, stale: Date.now() - stat.mtimeMs > 60_000 }] : [];
-            }
-            catch {
-                return [];
-            }
-        });
+        const scope = stateScope();
+        entries = process.platform === "win32"
+            ? await discoverWindowsOfficeConsoles(scope, signal)
+            : discoverUnixOfficeConsoles(scope);
     }
     catch (error) {
+        signal?.throwIfAborted();
         return error.code === "ENOENT" ? missing() : unavailable();
     }
     const boundedSignal = (ms) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
-    const responses = await Promise.allSettled(entries.map(async ({ path, stale }) => {
+    const responses = await Promise.allSettled(entries.map(async (endpoint) => {
         try {
-            const pages = await rpc(path, "/consoles", boundedSignal(1_000));
-            return pages.map(page => ({ path, ...page }));
+            const pages = await rpc(endpoint, "/consoles", boundedSignal(1_000));
+            // Older local servers only advertise browser tabs. Never fall back to another
+            // console type when the operator explicitly names the desktop or the browser.
+            return pages.filter(page => !target || (page.desktop ? "desktop" : "browser") === target)
+                .map(page => ({ endpoint, ...page }));
         }
         catch (error) {
-            // A killed process may leave a socket file. Random per-server names are never reused.
+            // A killed process may leave a registry entry. Random per-server names are never reused.
             const code = error.code;
             if (code === "ENOENT" || code === "ECONNREFUSED") {
-                if (stale)
+                if (endpoint.stale) {
                     try {
-                        unlinkSync(path);
+                        unlinkSync(endpoint.type === "windows" ? endpoint.registration : endpoint.path);
                     }
                     catch { /* The owning server already cleaned up. */ }
+                }
                 return [];
             }
             throw error;
@@ -133,31 +156,42 @@ export async function dispatchOfficeConsoleCommand(command, signal) {
         return missing();
     if (eligible.length > 1)
         return {
-            status: "ambiguous_console", message: "Several local Agent Control consoles could receive the command. Focus one console and try again.",
+            status: "ambiguous_console", message: "Several local Agent Control consoles could receive the command. Specify desktop or browser, or focus one console and try again.",
         };
-    const { path, tabId, pageId } = eligible[0];
+    const { endpoint, tabId, pageId } = eligible[0];
     try {
-        return await rpc(path, "/command", boundedSignal(14_000), { tabId, pageId, command: input });
+        return await rpc(endpoint, "/command", boundedSignal(14_000), { tabId, pageId, command: input });
     }
     catch {
         signal?.throwIfAborted();
         return unavailable();
     }
 }
+async function listenUnixOfficeConsole(scope, handle) {
+    const { directory } = unixRegistry(true);
+    const path = join(directory, `${scope}-${randomUUID().replaceAll("-", "").slice(0, 24)}.sock`);
+    const listener = createServer(handle);
+    await new Promise((ready, failed) => {
+        listener.once("error", failed);
+        listener.listen(path, () => { listener.off("error", failed); ready(); });
+    });
+    return listener;
+}
 export class OfficeConsoleBroker {
     resolveDestination;
+    desktopServer;
     pages = new Map();
     pending = new Map();
     resolving = new Set();
     listener;
-    constructor(resolveDestination) {
+    constructor(resolveDestination, desktopServer = false) {
         this.resolveDestination = resolveDestination;
+        this.desktopServer = desktopServer;
     }
     async start() {
         try {
-            const { directory, scope } = registry(true);
-            const path = join(directory, `${scope}-${randomUUID().replaceAll("-", "").slice(0, 24)}.sock`);
-            const listener = createServer((incoming, outgoing) => {
+            const scope = stateScope();
+            const handle = (incoming, outgoing) => {
                 const abort = new AbortController();
                 outgoing.once("close", () => abort.abort());
                 void this.handle(incoming, abort.signal).then(result => {
@@ -165,11 +199,10 @@ export class OfficeConsoleBroker {
                         outgoing.end(JSON.stringify(result));
                 }).catch(() => { if (!abort.signal.aborted)
                     outgoing.end(JSON.stringify(unavailable())); });
-            });
-            await new Promise((ready, failed) => {
-                listener.once("error", failed);
-                listener.listen(path, () => { listener.off("error", failed); ready(); });
-            });
+            };
+            const listener = process.platform === "win32"
+                ? await listenWindowsOfficeConsole(scope, handle)
+                : await listenUnixOfficeConsole(scope, handle);
             listener.unref();
             this.listener = listener;
         }
@@ -189,6 +222,7 @@ export class OfficeConsoleBroker {
             return {};
         this.pages.set(key, {
             tabId: input.tabId, pageId: input.pageId, visible: input.visible, focused: input.focused, expiresAt: now + tabLifetime,
+            desktop: this.desktopServer && input.desktop === true,
         });
         const pending = this.pending.get(input.tabId);
         if (!pending || !input.visible)
@@ -222,7 +256,8 @@ export class OfficeConsoleBroker {
     async handle(incoming, signal) {
         this.prune(Date.now());
         if (incoming.method === "GET" && incoming.url === "/consoles") {
-            return Array.from(this.pages.values()).filter(page => page.visible).map(({ tabId, pageId, focused }) => ({ tabId, pageId, focused }));
+            return Array.from(this.pages.values()).filter(page => page.visible)
+                .map(({ tabId, pageId, focused, desktop }) => ({ tabId, pageId, focused, desktop }));
         }
         if (incoming.method !== "POST" || incoming.url !== "/command")
             throw new Error("Unknown Office console IPC operation.");

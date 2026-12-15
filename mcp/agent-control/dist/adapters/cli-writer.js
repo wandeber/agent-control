@@ -4,6 +4,8 @@ import { basename } from "node:path";
 import { ControllerError } from "../core/errors.js";
 const run = (bin, args) => execFileSync(bin, args, { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).trim();
 export function hasRolloutWriter(path) {
+    if (process.platform === "win32")
+        return true; // Writer ownership is unknown. Do not start a second writer.
     try {
         return run("lsof", ["-nP", "-Fa", "--", path]).split("\n").some(row => /^a[wu]$/.test(row));
     }

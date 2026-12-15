@@ -93,9 +93,11 @@ export async function runCommand(command: string, args: string[]): Promise<void>
   });
 }
 
-export function resolveAgentctlPath(): string {
-  const local = resolve(dirname(fileURLToPath(import.meta.url)), "../../bin/agentctl");
-  return existsSync(local) ? local : "agentctl";
+export function agentctlInvocation(args: string[]): [executable: string, args: string[]] {
+  const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+  if (process.platform === "win32") return [process.execPath, [resolve(packageDir, "dist/cli.js"), ...args]];
+  const wrapper = resolve(packageDir, "bin/agentctl");
+  return [existsSync(wrapper) ? wrapper : "agentctl", args];
 }
 
 export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

@@ -1,6 +1,5 @@
 import { stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { defaultCodexControlSocket, existingCodexControlUrl } from "../adapters/codex-socket.js";
 import { record } from "../activity/local.js";
 import { CodexAppServerClient } from "../adapters/codex-thread-adapter.js";
 import { collectConnectedProviderQuotas } from "./openchamber-quotas.js";
@@ -60,11 +59,11 @@ async function readCodexAccount(client: CodexAppServerClient) {
 
 export async function collectCodexQuota(): Promise<QuotaMeter> {
   // Use the explicit installed socket path, so the shared client never launches a fallback daemon.
-  const endpoint = join(homedir(), ".codex/app-server-control/app-server-control.sock");
+  const endpoint = defaultCodexControlSocket();
   const endpointStat = await stat(endpoint).catch(() => undefined);
-  if (!endpointStat?.isSocket()) return unavailable("The local Codex control socket is unavailable.");
+  if (!endpointStat || (process.platform !== "win32" && !endpointStat.isSocket())) return unavailable("The local Codex control socket is unavailable.");
 
-  const client = new CodexAppServerClient(`unix://${endpoint}`, undefined, undefined, ":memory:");
+  const client = new CodexAppServerClient(existingCodexControlUrl(endpoint), undefined, undefined, ":memory:");
   const signal = AbortSignal.timeout(6000);
   const close = () => client.close();
   signal.addEventListener("abort", close, { once: true });

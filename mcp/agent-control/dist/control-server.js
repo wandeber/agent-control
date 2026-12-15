@@ -12,25 +12,32 @@ import { ControllerError, errorToPayload } from "./core/errors.js";
 import { resolveAdminKey } from "./core/identity.js";
 import { ActivityMonitor } from "./activity/monitor.js";
 import { ChatService } from "./activity/chat.js";
-import { DictationEngine } from "./activity/dictation.js";
+import { DictationEngine, localDictationModel } from "./activity/dictation.js";
 import { OFFICE_CONSOLE_POLL, OfficeConsoleBroker, officeConsolePollSchema } from "./office-console-broker.js";
 import { resolveOfficeDestination } from "./office-console-destinations.js";
 import { readUsageAttribution } from "./usage/attribution.js";
 import { UsageDashboardService } from "./usage/service.js";
 export async function startControlServer(options) {
-    const { controller, store } = createController();
+    const { controller, store } = createController(undefined, { interactiveOnly: options.desktop });
     const agentDefinitions = new AgentDefinitionService(controller);
     const activity = new ActivityMonitor(store);
-    const offices = new GroupService(store, agentDefinitions);
+    // A bundled Mac service runs inside its own resources, never a project folder.
+    const offices = new GroupService(store, agentDefinitions, options.desktop ? "" : undefined);
     const chat = new ChatService(store, controller, activity, offices);
     const dictation = new DictationEngine();
     const usage = new UsageDashboardService(() => readUsageAttribution(store, agentDefinitions.list().agents));
-    const officeConsole = new OfficeConsoleBroker(input => resolveOfficeDestination(input, { offices, activity, chat }));
+    const officeConsole = new OfficeConsoleBroker(input => resolveOfficeDestination(input, { offices, activity, chat }), options.desktop);
     let uiOrigin = options.uiOrigin;
     const permissionTokens = new Map();
     let closing = false;
     const activeRequests = new Set();
     const socketTimers = new Set();
+    function isConsoleRequest(request) {
+        return ["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "")
+            && !!uiOrigin && request.headers.origin === uiOrigin
+            && request.headers.host === `localhost:${server.address()?.port}`
+            && request.headers["sec-fetch-site"] !== "cross-site";
+    }
     const server = createServer((request, response) => {
         const work = handleRequest(request, response).finally(() => activeRequests.delete(work));
         activeRequests.add(work);
@@ -47,16 +54,19 @@ export async function startControlServer(options) {
         const activityRoute = request.url?.startsWith("/api/control/activity") === true;
         const chatRoute = request.url?.startsWith("/api/control/chat/") === true;
         const usageRoute = request.url?.startsWith("/api/control/usage") === true;
-        if (approvalRoute || catalogRoute || activityRoute || chatRoute || usageRoute) {
-            const expectedHost = `localhost:${server.address()?.port}`;
-            if (!["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "") || !uiOrigin || request.headers.origin !== uiOrigin || request.headers.host !== expectedHost || request.headers["sec-fetch-site"] === "cross-site") {
+        if (options.desktop || approvalRoute || catalogRoute || activityRoute || chatRoute || usageRoute) {
+            if (!uiOrigin || !isConsoleRequest(request)) {
+                if (options.desktop) {
+                    sendJson(response, 403, { error: "Desktop requests require the configured local console origin." });
+                    return;
+                }
                 sendJson(response, 403, { error: chatRoute ? "Chat requires the configured local console origin." : activityRoute ? "Activity requires the configured local console origin." : usageRoute ? "Usage requires the configured local console origin." : catalogRoute ? "Configured agents require the configured local console origin." : "Permission decisions require the configured local console origin." });
                 return;
             }
             response.setHeader("Access-Control-Allow-Origin", uiOrigin);
             response.setHeader("Vary", "Origin");
             response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Agent-Control-Permission");
-            response.setHeader("Access-Control-Allow-Methods", chatRoute ? "GET, POST, OPTIONS" : activityRoute || usageRoute ? "GET, OPTIONS" : catalogRoute ? "GET, POST, DELETE, OPTIONS" : "POST, OPTIONS");
+            response.setHeader("Access-Control-Allow-Methods", chatRoute ? "GET, POST, OPTIONS" : activityRoute || usageRoute ? "GET, OPTIONS" : catalogRoute || options.desktop ? "GET, POST, DELETE, OPTIONS" : "POST, OPTIONS");
         }
         else
             setCorsHeaders(response);
@@ -114,6 +124,9 @@ export async function startControlServer(options) {
                 }
                 else if (request.method === "POST" && url.pathname === "/api/control/chat/send") {
                     sendJson(response, 202, await chat.send(await readJson(request, 300_000)));
+                }
+                else if (request.method === "GET" && url.pathname === "/api/control/chat/transcribe") {
+                    sendJson(response, 200, { localModel: localDictationModel() });
                 }
                 else if (request.method === "POST" && url.pathname === "/api/control/chat/transcribe") {
                     const abort = new AbortController();
@@ -325,7 +338,7 @@ export async function startControlServer(options) {
     const wss = new WebSocketServer({ noServer: true });
     server.on("upgrade", (request, socket, head) => {
         const url = new URL(request.url ?? "/", `http://${request.headers.host ?? `${options.host}:${options.port}`}`);
-        if (url.pathname !== "/ws/control") {
+        if (url.pathname !== "/ws/control" || (options.desktop && !isConsoleRequest(request))) {
             socket.destroy();
             return;
         }
@@ -371,7 +384,7 @@ export async function startControlServer(options) {
             ticking = true;
             controller.runBackground(async () => {
                 try {
-                    await tickSocket(controller, client, state);
+                    await tickSocket(controller, client, state, !options.desktop);
                 }
                 finally {
                     ticking = false;
@@ -431,18 +444,21 @@ function sendSelectedSnapshots(controller, client, state) {
     sendSocket(client, { type: "snapshot", snapshot: snapshots[0], snapshots });
     return snapshots;
 }
-async function tickSocket(controller, client, state) {
+async function tickSocket(controller, client, state, pollAgents) {
     if (client.readyState !== client.OPEN) {
         return;
     }
-    // One socket owns the complete selection; no extra polling loop per canvas.
+    // The desktop companion streams the same stored snapshots. Passive windows
+    // must not initiate adapter recovery, heartbeat checks or event delivery.
     const runIds = state.runIds;
-    if (runIds.length) {
-        for (const runId of runIds)
-            await controller.pollActiveAgents(runId);
+    if (pollAgents) {
+        if (runIds.length) {
+            for (const runId of runIds)
+                await controller.pollActiveAgents(runId);
+        }
+        else
+            await controller.pollActiveAgents();
     }
-    else
-        await controller.pollActiveAgents();
     if (runIds !== state.runIds || client.readyState !== client.OPEN)
         return;
     const snapshots = sendSelectedSnapshots(controller, client, state);

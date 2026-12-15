@@ -14,7 +14,7 @@ import { toolActivity } from "../core/tool-activity.js";
 import type { AgentAdapter, AgentHandle, AgentMessage, AgentMessageInput, AgentStatusSnapshot, AgentUsageObservation, ReadLatestOptions, StartAgentInput, StopOptions, StopResult } from "../core/types.js";
 import { enqueuePiJob, piConfigHash, readPiState, requestPiStop, type PiJob, type PiState } from "./pi-rpc-runner.js";
 import { selectedPiProviderEnvironment } from "./pi-provider-environment.js";
-import { piSandboxCommand } from "./pi-sandbox.js";
+import { piSandboxCommand, requirePiSandbox } from "./pi-sandbox.js";
 
 interface Data { snapshot_hash?: string; definition_id?: string; definition_name?: string; dir: string; job: Omit<PiJob, "prompt">; logFile: string; resolved_model: string; model_provider: string; }
 const unsupported = (message: string) => new ControllerError(message, "unsupported_operation");
@@ -73,9 +73,12 @@ function snapshotConfiguration(dir: string, provider: string, model: string): vo
 
 export class PiRpcAdapter implements AgentAdapter {
   readonly kind = "pi-rpc";
-  capabilities() { return { canStart: true, canInterrupt: true, canRequestPermissions: false, canSendMessage: true, canReadLatest: true,
-    canStopGracefully: true, canForceStop: true, canStreamMessages: false, canInspectStatusCheaply: true, canAttachExisting: false }; }
+  capabilities() {
+    const supported = process.platform === "darwin";
+    return { canStart: supported, canInterrupt: supported, canRequestPermissions: false, canSendMessage: supported, canReadLatest: true,
+    canStopGracefully: supported, canForceStop: supported, canStreamMessages: false, canInspectStatusCheaply: true, canAttachExisting: false }; }
   async start(input: StartAgentInput): Promise<AgentHandle> {
+    requirePiSandbox();
     const flowId = input.metadata?.flow_instance_id, stepId = input.metadata?.flow_step_instance_id ?? input.metadata?.step_instance_id;
     if (flowId !== undefined && (typeof flowId !== "string" || typeof stepId !== "string")) throw unsupported("Pi flow execution requires an exact flow and step assignment.");
     if (Array.isArray(input.metadata?.flow_evidence_operations) && input.metadata.flow_evidence_operations.some(operation => operation !== "read_receipt")) throw unsupported(`This Pi flow phase requires unsupported evidence operations: ${input.metadata.flow_evidence_operations.filter(operation => operation !== "read_receipt").join(", ")}. No prompt was sent.`);
@@ -158,6 +161,7 @@ export class PiRpcAdapter implements AgentAdapter {
     return { backend: this.kind, id: input.agent.agent_id, data: { ...data } };
   }
   private async launch(data: Data, prompt: string, initial: boolean, sourceThreadId?: string): Promise<string> {
+    requirePiSandbox();
     const id = enqueuePiJob(data.dir, { ...data.job, prompt, source_thread_id: sourceThreadId }, initial);
     const bundled = fileURLToPath(new URL("./pi-rpc-runner.js", import.meta.url));
     const runner = existsSync(bundled) ? bundled : fileURLToPath(new URL("../../dist/adapters/pi-rpc-runner.js", import.meta.url));

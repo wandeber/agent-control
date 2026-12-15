@@ -1,7 +1,21 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { containsPath } from "./portable-resources.js";
+/** Native clients can report Windows paths with different casing or separators. */
+export function sameNativePath(left, right) {
+    if (left === right)
+        return true;
+    if (process.platform !== "win32" || !isAbsolute(left) || !isAbsolute(right))
+        return false;
+    try {
+        return realpathSync.native(left) === realpathSync.native(right);
+    }
+    catch {
+        return false;
+    }
+}
 export function defaultControlHome() {
     return process.env.AGENT_CONTROL_HOME || process.env.AGENT_CONTROL_USER_DIR || join(homedir(), ".agent-control");
 }
@@ -48,9 +62,7 @@ export function agentRuntimePath(runId, agentId) {
     return join(runRuntimePath(runId), "agents", agentId);
 }
 export function isInsideRunsRuntimeRoot(path) {
-    const root = resolve(runsRuntimeRoot());
-    const target = resolve(path);
-    return target === root || target.startsWith(`${root}/`);
+    return containsPath(runsRuntimeRoot(), path);
 }
 export function agentRuntimeDir(runId, agentId) {
     const dir = agentRuntimePath(runId, agentId);

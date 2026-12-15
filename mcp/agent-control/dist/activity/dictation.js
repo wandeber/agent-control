@@ -16,7 +16,10 @@ const WORKER_IDLE_MS = 2 * 60_000;
 const WORKER_STARTUP_MS = 6 * 60_000;
 const TRANSCRIPTION_MS = 2 * 60_000;
 const MAX_PENDING_LOCAL = 4;
-const WORKER_SCRIPT = fileURLToPath(new URL("../../runtime/dictation.py", import.meta.url));
+const WORKER_SCRIPTS = {
+    "qwen3-asr": "dictation.py",
+    "whisper-base": "dictation-windows.py",
+};
 const ENDPOINT_ERROR = "Use an HTTP loopback URL ending in /v1/audio/transcriptions, without credentials or URL parameters.";
 const AUDIO_FORMATS = new Map([
     ["audio/webm", "matroska"],
@@ -47,7 +50,17 @@ export function validateExternalDictationEndpoint(endpoint) {
     }
     return url;
 }
+export function localDictationModel() {
+    if (process.platform === "darwin" && process.arch === "arm64")
+        return "qwen3-asr";
+    if (process.platform === "win32" && process.arch === "x64")
+        return "whisper-base";
+    return null;
+}
 function executablePath() {
+    if (process.platform === "win32") {
+        return [process.env.PATH, join(homedir(), ".local", "bin")].filter(Boolean).join(delimiter);
+    }
     return [process.env.PATH, join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
         .filter(Boolean).join(delimiter);
 }
@@ -61,16 +74,16 @@ async function decodeRecording(audio, format, signal) {
             if (process.platform !== "win32")
                 await unlink(source);
             return await new Promise((resolveRecording, reject) => {
-                // A seekable descriptor handles MP4 metadata at either end of the file.
-                // FFmpeg can only read that descriptor and output to a pipe.
+                // A seekable stdin handles MP4 metadata at either end of the file and
+                // avoids inheriting extra descriptors on Windows. Do not allow file URLs.
                 const decoder = spawn("ffmpeg", [
                     "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
-                    "-protocol_whitelist", "fd,pipe", "-f", format, "-fd", "3", "-i", "fd:",
+                    "-protocol_whitelist", "fd,pipe", "-f", format, "-fd", "0", "-i", "fd:",
                     "-map", "0:a:0", "-t", String(MAX_DURATION_SECONDS + 0.01),
                     "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "pipe:1",
                 ], {
                     env: { ...process.env, PATH: executablePath() },
-                    stdio: ["ignore", "pipe", "ignore", handle.fd],
+                    stdio: [handle.fd, "pipe", "ignore"],
                     signal,
                     killSignal: "SIGKILL",
                     windowsHide: true,
@@ -211,17 +224,29 @@ function withAbort(promise, signal) {
     });
 }
 class LocalDictationWorker {
+    model;
     #child;
     #responses;
     #ready = false;
     #closed = false;
     #missingUv = false;
-    constructor() {
+    constructor(model) {
+        this.model = model;
         const directory = resolve(defaultControlHome(), "dictation");
-        this.#child = spawn("uv", ["run", "--locked", "--no-config", "--script", WORKER_SCRIPT], {
-            detached: true,
+        const windows = model === "whisper-base";
+        const script = fileURLToPath(new URL(`../../runtime/${WORKER_SCRIPTS[model]}`, import.meta.url));
+        const args = ["run", "--locked", "--no-config", ...(windows ? ["--no-build"] : []), "--script", script];
+        this.#child = spawn("uv", args, {
+            detached: !windows,
+            windowsHide: true,
             stdio: ["pipe", "pipe", "ignore"],
             env: {
+                ...(windows && {
+                    SystemRoot: process.env.SystemRoot,
+                    USERPROFILE: process.env.USERPROFILE,
+                    LOCALAPPDATA: process.env.LOCALAPPDATA,
+                    TEMP: tmpdir(),
+                }),
                 HOME: homedir(),
                 PATH: executablePath(),
                 UV_CACHE_DIR: join(directory, "uv"),
@@ -282,17 +307,30 @@ class LocalDictationWorker {
             }
             throw new Error(this.#ready
                 ? "The local dictation model could not transcribe the recording."
-                : "The local dictation model could not start. Check the host's network access and available disk space.");
+                : "The local dictation model could not start. Check the host's network access and available disk space."
+                    + (this.model === "whisper-base" ? " On Windows, install the Microsoft Visual C++ Redistributable (x64)." : ""));
         }
     }
     close() {
         if (this.running && this.#child.pid) {
-            try {
-                // Stop uv and its Python child together, including during first-time setup.
-                process.kill(-this.#child.pid, "SIGKILL");
+            // Stop uv and its Python child together, including during first-time setup.
+            if (this.model === "whisper-base") {
+                const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+                const stop = spawn(taskkill, ["/PID", String(this.#child.pid), "/T", "/F"], {
+                    stdio: "ignore", windowsHide: true,
+                });
+                this.#child.stdin.destroy();
+                stop.on("error", () => this.#child.kill("SIGKILL"));
+                stop.on("exit", code => { if (code !== 0)
+                    this.#child.kill("SIGKILL"); });
             }
-            catch {
-                this.#child.kill("SIGKILL");
+            else {
+                try {
+                    process.kill(-this.#child.pid, "SIGKILL");
+                }
+                catch {
+                    this.#child.kill("SIGKILL");
+                }
             }
         }
         this.#closed = true;
@@ -330,8 +368,9 @@ export class DictationEngine {
                 throw error;
             }
         }
-        if (process.platform !== "darwin" || process.arch !== "arm64") {
-            throw new Error("Local dictation requires an Apple Silicon Mac. You can configure a loopback transcription service.");
+        const model = localDictationModel();
+        if (!model) {
+            throw new Error("Local dictation requires Apple silicon or Windows x64. You can configure a loopback transcription service.");
         }
         if (this.#localRequests >= MAX_PENDING_LOCAL)
             throw new Error("Dictation is busy. Try again in a moment.");
@@ -342,7 +381,7 @@ export class DictationEngine {
             const pcm = await this.#decode(audio, format, requestSignal);
             requestSignal.throwIfAborted();
             if (!this.#worker?.running)
-                this.#worker = new LocalDictationWorker();
+                this.#worker = new LocalDictationWorker(model);
             return this.#worker.transcribe(pcm, requestSignal);
         });
         this.#queue = transcription.then(() => undefined, () => undefined).finally(() => {

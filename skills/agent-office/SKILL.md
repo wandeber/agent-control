@@ -9,7 +9,7 @@ Run `node` with the absolute path to this skill's [scripts/office.mjs](scripts/o
 
 ## Control the open console
 
-Use the model-facing MCP tools `navigate_agent_control_office` and `reload_agent_control_console` for the local browser console. Use exact names or IDs for requested companies, departments and agent conversations. Omit the company to use the current workspace for the building or company conversations, or pass `company` for General.
+Use the model-facing MCP tools `navigate_agent_control_office` and `reload_agent_control_console` for the local console. When the operator names the desktop app (macOS or Windows) or browser, set `console` to `desktop` or `browser` respectively. Otherwise omit it to use the focused or only visible console. Use exact names or IDs for requested companies, departments and agent conversations. Omit the company to use the current workspace for the building or company conversations, or pass `company` for General.
 
 If the current MCP connection has not discovered these tools, invoke the same tools through the local Office helper:
 
@@ -19,9 +19,11 @@ node /path/to/office.mjs navigate department --company "Game Studio" --departmen
 node /path/to/office.mjs navigate agent_chat --agent "Ada" --company "Game Studio"
 node /path/to/office.mjs navigate company_chat --company "Game Studio"
 node /path/to/office.mjs reload
+node /path/to/office.mjs navigate building --console desktop
+node /path/to/office.mjs reload --console browser
 ```
 
-Only an `applied` receipt confirms the browser displayed the destination or loaded a fresh document. A `queued` receipt means confirmation has not arrived yet. If several tabs are visible, focus the desired console; if names are ambiguous, retry with an exact ID from the tool's candidates or Office directory. The console must already be open against the updated local API, with the current browser bundle loaded. Reload fetches the currently served version and restores the current Office conversation or floor when available. It cannot rebuild the console or restart a server.
+Only an `applied` receipt confirms the console displayed the destination or loaded a fresh document. A `queued` receipt means confirmation has not arrived yet. If several consoles are visible, focus the desired one or narrow the selection with `console`. For ambiguous names, retry with an exact ID from the tool's candidates or Office directory. The console must already be open against the updated local API. Reload fetches the currently served version and restores the current Office conversation or floor when available. It cannot rebuild the console or restart a server.
 
 ## Configure companies, departments, and agents
 

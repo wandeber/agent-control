@@ -58,7 +58,7 @@ export class GroupService {
   private tasks = new Set<Promise<void>>();
   private shutdown = new AbortController();
   readonly channels: OfficeChannels;
-  constructor(private store: SqliteStore, private service: AgentDefinitionService) {
+  constructor(private store: SqliteStore, private service: AgentDefinitionService, private defaultDirectory = process.cwd()) {
     this.channels = new OfficeChannels(store);
     store.db.exec(`
       create table if not exists office_companies(id text primary key, revision integer not null, data text not null);
@@ -81,7 +81,7 @@ export class GroupService {
 
   list() {
     const rows = this.store.db.prepare("select data from office_companies order by rowid").all() as {data:string}[];
-    return { companies: rows.map(row => JSON.parse(row.data) as Company), directory: process.cwd() };
+    return { companies: rows.map(row => JSON.parse(row.data) as Company), directory: this.defaultDirectory };
   }
 
   save(input: unknown) {

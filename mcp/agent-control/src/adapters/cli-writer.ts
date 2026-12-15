@@ -7,6 +7,7 @@ export interface CliWriter { pid: number; started: string; executable: string; p
 const run = (bin: string, args: string[]) => execFileSync(bin, args, { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 export function hasRolloutWriter(path: string): boolean {
+  if (process.platform === "win32") return true; // Writer ownership is unknown. Do not start a second writer.
   try { return run("lsof", ["-nP", "-Fa", "--", path]).split("\n").some(row => /^a[wu]$/.test(row)); }
   catch (error) { return (error as { status?: number }).status !== 1; }
 }

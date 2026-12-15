@@ -1,3 +1,4 @@
+import { requireCodexExecutable } from "../core/executables.js";
 import { executionHarness } from "../core/harnesses.js";
 import Database from "../storage/database.js";
 import { workerError } from "../core/errors.js";
@@ -75,7 +76,8 @@ export async function runInteractiveCliTurn(job: InteractiveCliJob, control: Int
     configured = refreshCompiledAgentConfiguration(snapshot, inventory);
   }
   const client = new CodexAppServerClient("stdio://", undefined, {
-    executable: job.executable,
+    executable: process.platform === "win32" && !configured
+      ? requireCodexExecutable(job.executable === "codex" ? undefined : job.executable) : job.executable,
     args: [
       "app-server", "--listen", "stdio://",
       ...(configured?.app_server_overrides ?? []).flatMap((entry) => ["-c", entry])

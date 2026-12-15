@@ -13,7 +13,7 @@ import { discoverHarnessRuntime, executionHarness } from "../core/harnesses.js";
 import { toolActivity } from "../core/tool-activity.js";
 import { enqueuePiJob, piConfigHash, readPiState, requestPiStop } from "./pi-rpc-runner.js";
 import { selectedPiProviderEnvironment } from "./pi-provider-environment.js";
-import { piSandboxCommand } from "./pi-sandbox.js";
+import { piSandboxCommand, requirePiSandbox } from "./pi-sandbox.js";
 const unsupported = (message) => new ControllerError(message, "unsupported_operation");
 const object = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 function executable() {
@@ -88,10 +88,12 @@ function snapshotConfiguration(dir, provider, model) {
 export class PiRpcAdapter {
     kind = "pi-rpc";
     capabilities() {
-        return { canStart: true, canInterrupt: true, canRequestPermissions: false, canSendMessage: true, canReadLatest: true,
-            canStopGracefully: true, canForceStop: true, canStreamMessages: false, canInspectStatusCheaply: true, canAttachExisting: false };
+        const supported = process.platform === "darwin";
+        return { canStart: supported, canInterrupt: supported, canRequestPermissions: false, canSendMessage: supported, canReadLatest: true,
+            canStopGracefully: supported, canForceStop: supported, canStreamMessages: false, canInspectStatusCheaply: true, canAttachExisting: false };
     }
     async start(input) {
+        requirePiSandbox();
         const flowId = input.metadata?.flow_instance_id, stepId = input.metadata?.flow_step_instance_id ?? input.metadata?.step_instance_id;
         if (flowId !== undefined && (typeof flowId !== "string" || typeof stepId !== "string"))
             throw unsupported("Pi flow execution requires an exact flow and step assignment.");
@@ -201,6 +203,7 @@ export class PiRpcAdapter {
         return { backend: this.kind, id: input.agent.agent_id, data: { ...data } };
     }
     async launch(data, prompt, initial, sourceThreadId) {
+        requirePiSandbox();
         const id = enqueuePiJob(data.dir, { ...data.job, prompt, source_thread_id: sourceThreadId }, initial);
         const bundled = fileURLToPath(new URL("./pi-rpc-runner.js", import.meta.url));
         const runner = existsSync(bundled) ? bundled : fileURLToPath(new URL("../../dist/adapters/pi-rpc-runner.js", import.meta.url));

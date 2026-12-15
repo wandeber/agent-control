@@ -423,6 +423,9 @@ export class LocalCredentialStore {
         return directChildPath(directory, `${id}.json`);
     }
     ensureHierarchy(kind) {
+        if (process.platform === "win32") {
+            throw credentialStoreError("credential_store_unsafe_path", "Local bridge credentials and action claims require verified private filesystem permissions, which this store does not support on Windows.");
+        }
         const controlHome = dirname(this.root);
         // The control home can already contain public runtime assets and user
         // configuration, so credential setup must not silently change its mode.

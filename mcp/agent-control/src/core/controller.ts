@@ -136,6 +136,8 @@ interface ControllerEventInput {
 }
 
 interface AgentControllerOptions {
+  /** A companion console can issue explicit commands without replaying another service's work at launch. */
+  interactiveOnly?: boolean;
   /** Override the bounded native-owner retry backoff, primarily for deterministic tests. */
   nativeActionDeliveryRetryDelaysMs?: readonly number[];
   /** Override terminal notification retries for Codex thread subscribers. */
@@ -156,7 +158,7 @@ export class AgentController {
   private readonly backgroundAbort = new AbortController();
   private readonly statusWatchers = new Map<string, () => void>();
   private readonly sessionWatcherKeys = new Map<string, string>();
-  private readonly sessionDiscoveryTimer: ReturnType<typeof setInterval>;
+  private readonly sessionDiscoveryTimer?: ReturnType<typeof setInterval>;
   private readonly pendingDeliveries = new Set<Promise<void>>();
   private readonly inFlightSubscriberDeliveries = new Set<string>();
   private readonly nativeActionDeliveryRetryTasks = new Map<string, Promise<void>>();
@@ -199,6 +201,10 @@ export class AgentController {
         }
         return delay;
       });
+    // Opening or reconnecting a desktop window must not claim abandoned turns,
+    // re-dispatch wakeups or repeat a stop already in progress in the main runtime.
+    if (options.interactiveOnly) return;
+
     // A process may die after persisting an adapter invocation boundary but
     // before recording its response. Expired owners become ambiguity once at
     // startup; linked deliveries are released from process ownership without

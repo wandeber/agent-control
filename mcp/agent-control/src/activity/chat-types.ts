@@ -1,4 +1,5 @@
 export type ChatHarness = "codex-cli" | "pi" | "openchamber";
+export type LocalDictationModel = "qwen3-asr" | "whisper-base";
 export interface ChatModel {
   id: string;
   label: string;

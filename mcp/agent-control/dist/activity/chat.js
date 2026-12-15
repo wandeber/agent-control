@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
+import { sameNativePath } from "../core/paths.js";
 import { z } from "zod";
 import { readCodexChatCatalog } from "../core/agent-definition-inventory.js";
 import { supervisorState } from "../core/agent-conversation-identity.js";
@@ -176,7 +177,7 @@ export class ChatService {
             if (session.busy)
                 return unavailable("OpenChamber is working. Reply when this turn finishes.");
             const directory = projectDir(session.directory);
-            if (item.directory && directory !== resolve(item.directory))
+            if (item.directory && !sameNativePath(directory, resolve(item.directory)))
                 return unavailable("The session project has changed.");
             const models = await chamberModels(directory);
             return { options: catalog(models, session.model, session.effort), deliver: async (input) => {
@@ -187,6 +188,8 @@ export class ChatService {
                 } };
         }
         if (item.id.startsWith("pi:")) {
+            if (process.platform === "win32")
+                return unavailable("Pi sessions are read-only here because the required process sandbox is unavailable.");
             const state = await this.pi.inspect(item);
             if (state.reason)
                 return unavailable(state.reason);
@@ -201,6 +204,8 @@ export class ChatService {
     }
     async worker(agent, item) {
         const data = agent.backend_handle;
+        if (agent.backend === "pi-rpc" && process.platform === "win32")
+            return unavailable("Pi sessions are read-only here because the required process sandbox is unavailable.");
         const supervised = agent.backend === "pi-rpc" || agent.backend === "codex-cli";
         if (!data || (!supervised && !["opencode-server", "codex-thread"].includes(agent.backend)) ||
             data.agent_control_role === "orchestrator" || data.agent_control_role === "observer") {
@@ -245,6 +250,8 @@ export class ChatService {
             options = catalog(choices(available.models), available.provider + "/" + available.model, available.effort);
         }
         else if (harness === "pi") {
+            if (process.platform === "win32")
+                return unavailable("Starting Pi requires the macOS process sandbox.");
             options = { ...catalog(await piModels(directory)), note: "Pi keeps the selected model for this session." };
         }
         else {

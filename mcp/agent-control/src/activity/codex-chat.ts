@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
+import { existingCodexControlUrl } from "../adapters/codex-socket.js";
 import { isDeepStrictEqual } from "node:util";
 import { cliQueueState } from "../adapters/attached-cli-bridge.js";
 import { hasRolloutWriter } from "../adapters/cli-writer.js";
 import { codexUsagePaths, isCliSession, readCodexSession } from "../adapters/codex-session.js";
 import { CodexAppServerClient } from "../adapters/codex-thread-adapter.js";
 import { ControllerError } from "../core/errors.js";
+import { sameNativePath } from "../core/paths.js";
 import { record, type Observation } from "./local.js";
 
 interface ChatModel {
@@ -56,7 +57,7 @@ function verifiedThread(response: unknown, target: Target): Thread {
   const source = nonempty(thread?.source);
   const originator = nonempty(thread?.originator);
   const matchingSource = target.cli ? isCliSession({ source, originator }) : /desktop/i.test(originator ?? "") && Boolean(source);
-  if (!thread || thread.id !== target.id || thread.cwd !== target.cwd || !provider || !matchingSource || thread.parentThreadId || thread.attachedToThreadId || thread.threadSource === "subagent" || thread.ephemeral === true) {
+  if (!thread || thread.id !== target.id || typeof thread.cwd !== "string" || !sameNativePath(thread.cwd, target.cwd) || !provider || !matchingSource || thread.parentThreadId || thread.attachedToThreadId || thread.threadSource === "subagent" || thread.ephemeral === true) {
     throw new ControllerError("The local app server did not verify this Codex thread's identity and working directory.", "backend_unavailable");
   }
   return { id: target.id, cwd: target.cwd, provider, model: nonempty(thread.model), effort: nonempty(thread.reasoningEffort),
@@ -65,7 +66,7 @@ function verifiedThread(response: unknown, target: Target): Thread {
 
 async function withClient<T>(action: (client: CodexAppServerClient) => Promise<T>): Promise<T> {
   // Use the existing local socket explicitly so a read does not start a daemon.
-  const client = new CodexAppServerClient(`unix://${join(homedir(), ".codex/app-server-control/app-server-control.sock")}`);
+  const client = new CodexAppServerClient(existingCodexControlUrl());
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -128,6 +129,7 @@ async function access(client: CodexAppServerClient, target: Target, thread: Thre
   if (thread.status === "active") return { ready: false, reason: busy };
   if (thread.status === "idle" && thread.direct) return { ready: true };
   if (!target.cli) return { ready: false, reason: desktopOwner };
+  if (process.platform === "win32" && thread.status === "notLoaded") return { ready: false, reason: "Resume this CLI thread in Codex. Agent Control cannot verify exclusive access to an unloaded Windows session." };
   if (thread.status !== "notLoaded") return { ready: false, reason: "The Codex app server is not accepting direct input for this CLI thread." };
   const history = record(await client.requestConnected("thread/turns/list", { threadId: thread.id, limit: 1, sortDirection: "desc" }));
   const turn = Array.isArray(history?.data) ? record(history.data[0]) : undefined;

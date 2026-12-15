@@ -1,7 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DictationEngine, validateExternalDictationEndpoint } from "../src/activity/dictation.js";
 
@@ -78,6 +81,30 @@ describe.skipIf(!hasSeekableDecoder)("external dictation", () => {
     expect(data?.get("model")).toBe("shared-model");
     expect(file.type).toBe("audio/wav");
     expect(Buffer.from(await file.arrayBuffer())).toEqual(silence(1));
+  });
+
+  it("decodes a recording whose media metadata follows the audio data", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "agent-control-dictation-test-"));
+    try {
+      const file = join(directory, "recording.mov");
+      const wav = silence(6);
+      const muxer = spawnSync("ffmpeg", ["-f", "wav", "-i", "pipe:0", "-c:a", "pcm_s16le", file], { input: wav });
+      expect(muxer.status, muxer.stderr?.toString()).toBe(0);
+      const incoming = await readFile(file);
+      expect(incoming.indexOf("moov")).toBeGreaterThan(incoming.indexOf("mdat"));
+      const endpoint = await listen(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = Buffer.concat(chunks);
+        response.end(JSON.stringify({ text: body.includes(wav) ? "decoded" : "invalid" }));
+      });
+
+      await expect(new DictationEngine().transcribe(incoming, "audio/mp4", {
+        mode: "external", endpoint, model: "shared-model",
+      })).resolves.toBe("decoded");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("rejects decoded recordings longer than five minutes before uploading them", async () => {

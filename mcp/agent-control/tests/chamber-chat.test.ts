@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { chamberModels, chamberSession, sendChamberChat } from "../src/activity/chamber-chat.js";
 
-const directory = "/projects/research & tools";
+const directory = resolve("projects", "research & tools");
 const sessionId = "ses_current";
 const model = { providerID: "ollama", id: "local/qwen3.5:9b", variant: "high" };
 const input = { directory, text: "Next step\nSecond line", model: "ollama/local/qwen3.5:9b" };

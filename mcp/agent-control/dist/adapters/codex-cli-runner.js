@@ -1,3 +1,4 @@
+import { requireCodexExecutable } from "../core/executables.js";
 /** Detached supervisor: serializes turns and preserves exact-session continuation. */
 import Database from "../storage/database.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -67,6 +68,9 @@ export function requestCliStop(dir, mode) {
     return locked(dir, () => {
         const state = stateAt(dir);
         const legacy = state.status === "running" && !state.turn_id;
+        if (process.platform === "win32" && mode === "interrupt" && state.status === "running" && state.transport !== "app-server") {
+            throw unavailable("Recoverable interruption requires the Codex app-server transport on Windows.");
+        }
         if (legacy && mode === "interrupt")
             throw unavailable("Recoverable interruption requires the updated CLI supervisor. Wait for this older turn to finish before continuing.");
         if (mode !== "interrupt") {
@@ -153,6 +157,19 @@ export async function supervise(dir) {
                     throw unavailable("The interactive worker binding is unavailable; do not replace its transport.");
                 if (interactive)
                     writeState(dir, { ...stateAt(dir), transport: "app-server" });
+                if (process.platform === "win32" && !interactive) {
+                    try {
+                        next.job.executable = requireCodexExecutable(next.job.executable === "codex" ? undefined : next.job.executable);
+                    }
+                    catch (error) {
+                        next.status = "failed";
+                        next.job.prompt = "";
+                        saveJob(dir, next);
+                        writeState(dir, { ...stateAt(dir), status: "failed", error: workerError(error) });
+                        release();
+                        return;
+                    }
+                }
                 run = interactive ? runInteractiveTurn(dir, next, session) : runTurn(dir, next, args, session);
             });
             if (!run)
@@ -228,19 +245,27 @@ async function runInteractiveTurn(dir, entry, session) {
 }
 function runTurn(dir, entry, args, session) {
     return new Promise(resolve => {
-        const child = spawn(entry.job.executable, args, { cwd: entry.job.cwd, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+        const child = spawn(entry.job.executable, args, { cwd: entry.job.cwd, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
         let threadId = session, completed = false, failed = false, interrupted = false, cancelled = false, buffer = "";
         let signalled;
+        const signalOwnedProcess = (signal) => {
+            if (!child.pid)
+                return;
+            try {
+                if (process.platform === "win32")
+                    child.kill(signal);
+                else
+                    process.kill(-child.pid, signal);
+            }
+            catch { /* The owned child already exited. */ }
+        };
         const signal = (mode) => {
             if (mode === "interrupt")
                 interrupted = true;
             else
                 cancelled = true;
             if (child.pid && signalled !== mode) {
-                try {
-                    process.kill(-child.pid, mode === "kill" ? "SIGKILL" : mode === "interrupt" ? "SIGINT" : "SIGTERM");
-                }
-                catch { /* The owned child already exited. */ }
+                signalOwnedProcess(mode === "kill" ? "SIGKILL" : mode === "interrupt" ? "SIGINT" : "SIGTERM");
                 signalled = mode;
             }
         };
@@ -265,12 +290,7 @@ function runTurn(dir, entry, args, session) {
                         if (session && event.thread_id !== session) {
                             failed = true;
                             // Killing a process that violated continuity is a failure, not a user cancellation.
-                            if (child.pid) {
-                                try {
-                                    process.kill(-child.pid, "SIGKILL");
-                                }
-                                catch { /* Already exited. */ }
-                            }
+                            signalOwnedProcess("SIGKILL");
                         }
                         else {
                             threadId = event.thread_id;

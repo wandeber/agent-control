@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { findCodexExecutable, findExecutable } from "./executables.js";
 import { ControllerError } from "./errors.js";
 
 export interface HarnessRuntime { executable: string; version: string; compatible: boolean; compatibility_reason?: string; }
@@ -37,20 +36,15 @@ export function defaultWorkerBackend(profile?: string): string { return profile 
 export function discoverHarnessRuntime(id: string): HarnessRuntime {
   const harness = getHarness(id);
   const configured = process.env[harness.executableEnvironment];
-  const bundled = id === "codex" && !configured && existsSync("/Applications/ChatGPT.app/Contents/Resources/codex")
-    ? "/Applications/ChatGPT.app/Contents/Resources/codex" : undefined;
-  const command = configured ?? bundled ?? harness.command;
-  const path = isAbsolute(command) || command.includes("/") ? command
-    : spawnSync("/usr/bin/which", [command], { encoding: "utf8" }).stdout?.trim();
+  const command = configured ?? harness.command;
+  const executable = id === "codex" ? findCodexExecutable(configured, true) : findExecutable(command);
   try {
-    if (!path) throw new Error("missing");
-    accessSync(path, constants.X_OK);
-    const executable = realpathSync(path);
-    const result = spawnSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000, env: { ...process.env, PI_OFFLINE: "1", PI_TELEMETRY: "0" } });
+    if (!executable) throw new Error("missing");
+    const result = spawnSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000, windowsHide: true, env: { ...process.env, PI_OFFLINE: "1", PI_TELEMETRY: "0" } });
     if (result.status !== 0) throw new Error("version");
     return { executable, version: result.stdout.trim() || result.stderr.trim(), compatible: true };
   } catch {
-    return { executable: path || command, version: "", compatible: false, compatibility_reason: `${harness.name} is not installed or its executable is unavailable.` };
+    return { executable: executable ?? command, version: "", compatible: false, compatibility_reason: `${harness.name} is not installed or its executable is unavailable.` };
   }
 }
 

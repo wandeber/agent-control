@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { CodexAppServerClient } from "../adapters/codex-thread-adapter.js";
 import { capabilityIcon } from "./capability-icons.js";
 import { REQUIRED_AGENT_CONTROL_MCP, REQUIRED_AGENT_CONTROL_PLUGIN } from "./agent-definitions.js";
 import { ControllerError } from "./errors.js";
+import { findCodexExecutable, findExecutable } from "./executables.js";
 import { capabilityCompatibility, definitionHarness, discoverHarnessRuntime, executionHarness, getHarness, listHarnesses } from "./harnesses.js";
 import { readPiModels } from "./pi-inventory.js";
 import { portableProjectInstructions, projectInstructionsText, skillTreeHash } from "./portable-resources.js";
@@ -588,7 +589,7 @@ function codexModelInventory(config, catalogs) {
 // The composer only needs model discovery. Avoid enumerating plugins, loading
 // application metadata or qualifying configured workers on every chat open.
 export async function readCodexChatCatalog(cwd, executable) {
-    const binary = resolveExecutable(executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex");
+    const binary = executable ? resolveExecutable(executable) : resolveCodexExecutable();
     const signal = AbortSignal.timeout(15_000);
     return withAppServer(binary, cwd, [], async (client) => {
         const [response, models] = await Promise.all([
@@ -992,30 +993,19 @@ async function collectPages(client, method, params, field) {
     return { [field]: values, nextCursor: null };
 }
 function resolveCodexExecutable() {
-    const explicit = process.env.AGENT_CONTROL_CODEX_CLI_BIN;
-    if (explicit)
-        return resolveExecutable(explicit);
-    const bundled = "/Applications/ChatGPT.app/Contents/Resources/codex";
-    if (existsSync(bundled))
-        return realpathSync(bundled);
-    return resolveExecutable("codex");
+    const executable = findCodexExecutable(undefined, true);
+    if (!executable)
+        throw new ControllerError("Codex executable was not found. Set AGENT_CONTROL_CODEX_CLI_BIN to the installed native executable.", "unsupported_runtime");
+    return executable;
 }
 function resolveExecutable(value) {
-    if (isAbsolute(value) || value.includes("/")) {
-        if (!existsSync(value)) {
-            throw new ControllerError("Configured Codex executable does not exist: " + value + ".", "unsupported_runtime");
-        }
-        return realpathSync(value);
-    }
-    const result = spawnSync("/usr/bin/which", [value], { encoding: "utf8" });
-    const path = result.status === 0 ? result.stdout.trim() : "";
-    if (!path || !existsSync(path)) {
+    const executable = findExecutable(value);
+    if (!executable)
         throw new ControllerError("Codex executable was not found: " + value + ".", "unsupported_runtime");
-    }
-    return realpathSync(path);
+    return executable;
 }
 function executableVersion(executable) {
-    const result = spawnSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
+    const result = spawnSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
     if (result.status !== 0) {
         throw new ControllerError("Could not determine Codex executable version.", "unsupported_runtime", { executable });
     }

@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
+import { sameNativePath } from "../core/paths.js";
 import { z } from "zod";
 import type { AgentController } from "../core/controller.js";
 import { readCodexChatCatalog } from "../core/agent-definition-inventory.js";
@@ -166,7 +167,7 @@ export class ChatService {
       const session = await chamberSession(sessionId);
       if (session.busy) return unavailable("OpenChamber is working. Reply when this turn finishes.");
       const directory = projectDir(session.directory);
-      if (item.directory && directory !== resolve(item.directory)) return unavailable("The session project has changed.");
+      if (item.directory && !sameNativePath(directory, resolve(item.directory))) return unavailable("The session project has changed.");
       const models = await chamberModels(directory);
       return { options: catalog(models, session.model, session.effort), deliver: async input => {
         if (!input.model) throw invalid("Choose an OpenChamber model.");
@@ -175,6 +176,7 @@ export class ChatService {
       } };
     }
     if (item.id.startsWith("pi:")) {
+      if (process.platform === "win32") return unavailable("Pi sessions are read-only here because the required process sandbox is unavailable.");
       const state = await this.pi.inspect(item);
       if (state.reason) return unavailable(state.reason);
       const models = await piModels(projectDir(item.directory));
@@ -189,6 +191,7 @@ export class ChatService {
 
   private async worker(agent: AgentRecord, item: Observation): Promise<Route> {
     const data = agent.backend_handle;
+    if (agent.backend === "pi-rpc" && process.platform === "win32") return unavailable("Pi sessions are read-only here because the required process sandbox is unavailable.");
     const supervised = agent.backend === "pi-rpc" || agent.backend === "codex-cli";
     if (!data || (!supervised && !["opencode-server", "codex-thread"].includes(agent.backend)) ||
         data.agent_control_role === "orchestrator" || data.agent_control_role === "observer") {
@@ -234,6 +237,7 @@ export class ChatService {
       const available = await readCodexChatCatalog(directory);
       options = catalog(choices(available.models), available.provider + "/" + available.model, available.effort);
     } else if (harness === "pi") {
+      if (process.platform === "win32") return unavailable("Starting Pi requires the macOS process sandbox.");
       options = { ...catalog(await piModels(directory)), note: "Pi keeps the selected model for this session." };
     } else {
       options = { ...catalog(await chamberModels(directory)), note: "Uses OpenChamber permissions." };

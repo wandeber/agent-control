@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startControlServer } from "../control-server.js";
-import { parseIntOption, resolveAgentctlPath, runCommand } from "./shared.js";
+import { agentctlInvocation, parseIntOption, runCommand } from "./shared.js";
 export function registerWebCommands(program, output) {
     const web = program.command("web").description("Run the local Agent Control web console.");
     web
@@ -35,20 +35,17 @@ export function registerWebCommands(program, output) {
             await buildWebRuntime(webDir);
         }
         if (options.detach) {
-            const child = spawn(resolveAgentctlPath(), [
-                "web",
-                "start",
-                "--host",
-                options.host,
-                "--port",
-                String(options.port),
-                "--api-port",
-                String(options.apiPort),
-                "--mode",
-                options.mode
-            ], {
-                detached: true,
-                stdio: "ignore"
+            const [executable, args] = agentctlInvocation([
+                "web", "start",
+                "--host", options.host,
+                "--port", String(options.port),
+                "--api-port", String(options.apiPort),
+                "--mode", options.mode
+            ]);
+            const child = spawn(executable, args, { detached: true, stdio: "ignore", windowsHide: true });
+            await new Promise((ready, failed) => {
+                child.once("spawn", ready);
+                child.once("error", failed);
             });
             child.unref();
             const webUrl = options.apiPort === options.port + 1
@@ -62,7 +59,7 @@ export function registerWebCommands(program, output) {
             });
             return;
         }
-        if (!existsSync(join(webDir, "package.json"))) {
+        if (mode === "dev" && !existsSync(join(webDir, "package.json"))) {
             throw new Error(`Agent Control web package not found: ${webDir}`);
         }
         const running = await startControlServer({ host: options.host, port: options.apiPort, uiOrigin: `http://localhost:${options.port}` });
@@ -166,6 +163,10 @@ export async function startStaticWebServer({ host, port, rootDir, instanceId }) 
 }
 function resolveStaticFile(root, rawPathname) {
     const pathname = decodeURIComponent(rawPathname);
+    // A URL path only uses forward slashes. Windows interprets a colon as a
+    // drive or alternate data stream, neither of which identifies a web asset.
+    if (!pathname.startsWith("/") || /[\\\0]/.test(pathname) || (process.platform === "win32" && pathname.includes(":")))
+        return null;
     const requested = resolve(root, `.${pathname}`);
     if (!isInsidePath(root, requested)) {
         return null;

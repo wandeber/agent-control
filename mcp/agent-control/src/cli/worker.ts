@@ -20,7 +20,7 @@ import {
   DEFAULT_WORKER_WATCH_TIMEOUT_MS,
   parseIntOption,
   requireOption,
-  resolveAgentctlPath,
+  agentctlInvocation,
   uniqueStrings,
   withTimeout
 } from "./shared.js";
@@ -492,7 +492,9 @@ export function startDetachedWatch(options: NormalizedWatchStartOptions): Record
     args.push("--then-goal-id", options.thenGoalId, "--goal-result-file", goalResultFile!);
   }
 
-  const child = spawn(resolveAgentctlPath(), args, {
+  const [executable, commandArgs] = agentctlInvocation(args);
+  const child = spawn(executable, commandArgs, {
+    windowsHide: true,
     detached: true,
     env: process.env,
     stdio: "ignore"
