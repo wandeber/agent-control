@@ -123,7 +123,7 @@ jobs:
           mac="Agent-Control-$VERSION-macOS-Apple-Silicon.dmg"
           win="Agent-Control-$VERSION-Windows-x64-setup.exe"
           test -s "$mac" && test -s "$win" || exit 1
-          sha256sum "$mac" "$win" > expected.txt
+          sha256sum "$mac" "$win" | sort -k2 > expected.txt
 
           # A rerun may resume its own draft, never another commit or a published release.
           if gh release view "$tag" --json isDraft,targetCommitish > draft.json 2>/dev/null; then
