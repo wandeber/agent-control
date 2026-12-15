@@ -52,6 +52,18 @@ test("preserves pre-5.6 cache-write billing and requires all requested OpenAI ro
   assert.throws(() => parseOpenAIStandardRates(markdown, ["gpt-6-astra"]));
 });
 
+test("reads the published short-context table and keeps output and cache-write rates distinct", () => {
+  const current = "### Standard pricing data\n"
+    + "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input |\n"
+    + "| gpt-6.2-sol | $2.00 | $10.00 | $0.10 | $2.50 | $5.00 | $4.00 |\n"
+    + "| Model | Input | Output | Cached input |\n"
+    + "| gpt-5.4-mini | $0.75 | $4.50 | $0.075 |\n";
+  assert.deepEqual(parseOpenAIStandardRates(current, ["gpt-6.2-sol", "gpt-5.4-mini"]), {
+    "gpt-6.2-sol": { input_per_million: 2, cached_input_per_million: .1, cache_write_input_per_million: 2.5, output_per_million: 10 },
+    "gpt-5.4-mini": { input_per_million: .75, cached_input_per_million: .075, cache_write_input_per_million: .75, output_per_million: 4.5 },
+  });
+});
+
 test("updates all sources together and preserves the old file if any source cannot be validated", async () => {
   const root = mkdtempSync(join(tmpdir(), "ac-price-refresh-"));
   const path = join(root, "pricing.json");

@@ -90,7 +90,8 @@ export function loadPricing(projectDir?: string | null, home = defaultControlHom
 }
 
 /** Input partitions and reasoning are already included in input/output. Do not bill them twice. */
-export function estimateTokenCost(usage: UsageSnapshotRecord | null, rates: TokenRates | null): CostBreakdown {
+export function estimateTokenCost(usage: Pick<UsageSnapshotRecord,
+  "input_tokens" | "output_tokens" | "cached_input_tokens" | "cache_write_input_tokens"> | null, rates: TokenRates | null): CostBreakdown {
   const result: CostBreakdown = { input: unknown(), cached: unknown(), cache_write: unknown(), output: unknown(), total: unknown() };
   if (!usage || !rates) return result;
   if (count(usage.output_tokens)) result.output = amount(usage.output_tokens * rates.output_per_million / 1e6);

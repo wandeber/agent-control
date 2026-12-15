@@ -13,16 +13,21 @@ const rates = (input, cached, writes, output) => {
 export function parseOpenAIStandardRates(markdown, models) {
   const section = markdown.split("### Standard pricing data\n")[1]?.split("\n### ")[0];
   if (!section) throw new Error("Official Standard pricing table changed; review it before updating prices.");
-  const rows = new Map(section.split("\n").filter(line => line.startsWith("| ")).map(line => {
+  const rows = new Map();
+  let columns;
+  for (const line of section.split("\n").filter(line => line.startsWith("| "))) {
     const cells = line.split("|").slice(1, -1).map(cell => cell.trim());
-    return [cells[0].replace(/ \(.*\)$/, ""), cells];
-  }));
+    if (cells[0] === "Model") columns = cells.map(cell => cell.toLowerCase().replace(/^short context /, ""));
+    else if (cells[0] !== "---") rows.set(cells[0].replace(/ \(.*\)$/, ""), { cells, columns });
+  }
   return Object.fromEntries(models.map(model => {
     const row = rows.get(model);
     if (!row) throw new Error(`Official rate is missing for ${model}; no prices were written.`);
-    const [input, cached, writes, output] = row.slice(1, 5).map(parseRate);
+    const read = (column, legacyIndex) => row.cells[row.columns ? row.columns.indexOf(column) : legacyIndex];
+    const [input, cached, output] = [read("input", 1), read("cached input", 2), read("output", 4)].map(parseRate);
+    const write = read("30m write", 3);
     // Pre-5.6 models do not have a separate cache-write surcharge: writes retain ordinary input pricing.
-    const writeRate = row[3] === "-" && ["gpt-5.5", "gpt-5.4-mini"].includes(model) ? input : writes;
+    const writeRate = (write === "-" || write === undefined) && ["gpt-5.5", "gpt-5.4-mini"].includes(model) ? input : parseRate(write);
     return [model, rates(input, cached, writeRate, output)];
   }));
 }

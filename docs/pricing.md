@@ -4,6 +4,57 @@ Agent Control calculates USD estimates from reported token consumption. The conv
 
 These are **estimated token costs**, not invoices or ChatGPT subscription charges. Bundled OpenAI defaults use Standard API prices for short-context requests, verified on the date shown in Run Info. They exclude separately billed tools, Fast/Batch/Flex adjustments, long-context premiums and regional surcharges. Cumulative session tokens cannot establish whether individual requests exceeded a pricing threshold. Configure effective rates when your provider or processing tier differs; the UI does not guess the tier from an aggregate.
 
+## Office statistics
+
+The illuminated sign hangs beside the building and stays alongside the offices
+as you scroll. On narrow screens the exterior sign moves to the facade and the
+interior sign uses a slim vertical layout. It shows the active Codex account limit
+and the last seven days of observed Codex usage for the viewed company,
+department or project.
+Activate the sign to open the same Codex scope in the detail panel.
+
+Open **Usage** in the Office toolbar to see **Limits & usage** across clients. The all-sessions
+view includes observations outside configured companies. Opening from a company,
+department menu or agent conversation starts at that scope. The period selector
+offers 24 hours, 7 days and 30 days. Filter by company, department or saved agent,
+or open an individual thread from the Threads list. Scope assignment comes from
+explicit Office session placements and time-bounded job memberships. An
+unassigned session remains in the global view. Location changes in clients
+without history may only be available from their recorded placement.
+
+| Origin | Observed session tokens | Account limits |
+|---|---|---|
+| Codex Desktop and CLI | Read local native usage records once per thread and event. Keep Desktop and CLI separate when the originating client is known. See Data coverage for scan bounds and older records without a reliable model. | The active authorized local [Codex App Server account](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt) publishes its available windows and reset times. This is one account reading, independent of the selected session scope. |
+| OpenCode and OpenChamber | Read local native assistant usage across the shared OpenCode store, without adding mirrored versions or inherited fork history. The shared store can leave the originating client unknown. Its context-normalized counters are excluded from the API estimate. [OpenCode session statistics and usage API](https://opencode.ai/docs/build/api#session-stats) | OpenChamber is a client. Its providers own any subscription quota. [OpenChamber Usage & Quotas](https://docs.openchamber.dev/usage/) |
+| OpenCode Go | Provider breakdown where reported by native sessions. | The active [OpenChamber connection](https://docs.openchamber.dev/usage/) supplies its reported Go windows and resets. The [local Console limits API](https://opencode.ai/docs/build/api#usage) has its own workspace and is a fallback only when the OpenChamber quota catalog route is absent. |
+| GitHub Copilot | Provider breakdown where reported by OpenCode or Pi. | The active [OpenChamber connection](https://docs.openchamber.dev/usage/) supplies the plan and the quota fields GitHub publishes for it. A credits-used counter can appear with a reset and without a total or remaining percentage. |
+| Pi | Recent native local session usage, including provider, model and reported cache fields. | Pi uses the connected provider's account. |
+
+The sign reads only the native Codex quota. Opening the detail panel also reads
+the connected [OpenChamber quota catalog](https://github.com/openchamber/openchamber/blob/main/packages/web/server/lib/quota/DOCUMENTATION.md).
+These readings represent the active connection for each eligible provider.
+Account identity and other unreported fields remain unavailable.
+Beyond Go and Copilot, the panel reads up to four configured providers that
+expose comparable percentage windows. The supported catalog includes Claude,
+ClinePass, Kimi for Coding, z.ai, Zhipu AI Coding Plan, MiniMax Coding Plan
+(including its China endpoint), and Ollama Cloud.
+
+Use **Data coverage** to see inaccessible sources and bounded local history.
+An em dash means a field is unavailable. A subtotal marked `≥` includes only
+records with known counts for that field. Input includes known cache partitions.
+Output includes reasoning where measured. The API equivalent uses the published
+or explicitly configured USD-per-million rate for covered models, marked partial
+when it can price only some of the data. The Standard API reference assumes
+short context and the listed cache-write tier. Account quota is independent of
+token estimates, and the estimate excludes subscription billing and tool fees.
+Office estimates use bundled and Agent Control home rates because a scope may
+include sessions from several project directories. Project-specific overrides
+still apply to Run Info.
+
+For comparison, [ccusage](https://ccusage.com/guide/) groups local usage into
+date ranges and sessions. OpenCode's [native session statistics](https://opencode.ai/docs/build/api#session-stats)
+cover sessions in its own runtime. Their totals cover their own data sources.
+
 ## Configuration
 
 Prices load deterministically, in this order:
