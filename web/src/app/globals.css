@@ -53,6 +53,20 @@ body {
   height: 100%;
 }
 
+/* Match native window chrome, including menus and popovers mounted in portals.
+   Keep text selection local to editing surfaces and conversation content. */
+body, button, summary {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input, textarea, [contenteditable]:not([contenteditable="false"]),
+.chat-message-content, .chat-activity-body pre, .chat-tools pre,
+.question-cards :is(legend, .question-options span, .native-question [dir="auto"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .console-shell,
 .console-sidebar,
 .console-top,

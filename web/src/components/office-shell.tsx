@@ -536,7 +536,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
   const showRoster = () => show({kind:"directory", all:false});
   const newChat = () => show({kind:"newChat"});
   const createChat = <button type="button" aria-label="New chat" title="New chat" onClick={newChat}>
-    <SquarePen size={19} aria-hidden="true"/>
+    <SquarePen size={20} aria-hidden="true"/>
   </button>;
   const zoomButton = <button type="button" className="office-zoom" onClick={() => zoom(!outside)}
     aria-label={outside ? "Zoom in to offices" : "Zoom out to building"}
@@ -637,12 +637,12 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
     <header className="office-hud" data-tauri-drag-region={
       desktop?.mode === "main" && window.__AGENT_CONTROL_PLATFORM__ === "macos" ? "" : undefined
     }>
-      {navigation && <MenuButton label="Agent Control" trigger={<Menu size={21}/>} className="office-menu office-navigation" panelClassName="office-popover">
+      {navigation && <MenuButton label="Agent Control" trigger={<Menu size={20}/>} className="office-menu office-navigation" panelClassName="office-popover">
         {navigation}
       </MenuButton>}
       {company && data ? <>
         <MenuButton className="office-menu office-company" panelClassName="office-popover" label={"Company and project · " + company.name}
-          trigger={<CompanyIcon id={company.id}/>}>
+          trigger={<Building size={20} aria-hidden="true"/>}>
           <strong>{company.name}</strong>
           {company.goal && <p>{company.goal}</p>}
           <p><Folder size={14}/>{company.repo}</p>
@@ -660,14 +660,14 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
           {zoomButton}
           {createChat}
           {(connections || replaying) && <button className="office-optout" aria-label="Hide connections" onClick={() => {setConnections(false);setReplay(undefined);}}>
-            <Network size={16}/><span>{replaying ? "Replay" : "Connections"}</span><X size={14}/>
+            <Network size={20}/><span>{replaying ? "Replay" : "Connections"}</span><X size={14}/>
           </button>}
           <button aria-label="Channels" title="Channels" onClick={() => show({kind:"channels",from:company.departments[0].id,to:"*"})}>
-            <MessagesSquare size={18}/><span>Channels</span>
+            <MessagesSquare size={20}/><span>Channels</span>
           </button>
           <button className="office-go" aria-label="Assign work" title={busy.length === company.departments.length ? "All departments are busy" : "Assign work"}
             disabled={offline || busy.length === company.departments.length} onClick={() => show({kind:"assign"})}>
-            <SendHorizontal size={16}/><span>Assign work</span>
+            <SendHorizontal size={20}/><span>Assign work</span>
           </button>
         </div>
       </> : <>
@@ -687,7 +687,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
         {common && project && <span className="office-project truncate-start" title={project.name}>{project.name}</span>}
         {common && <div className="office-hud-tools">
           {project !== undefined && <button className="office-optout" title="All projects" aria-label="All projects" onClick={() => setProject(undefined)}>
-            <X size={16}/><span>All projects</span>
+            <X size={20}/><span>All projects</span>
           </button>}
           {zoomButton}
           {createChat}

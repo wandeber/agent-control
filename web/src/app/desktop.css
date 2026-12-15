@@ -3,7 +3,6 @@
   --desktop-rail-width: 174px;
   --desktop-title-height: 52px;
   --desktop-toggle-start: 104px;
-  --desktop-toggle-size: 32px;
   --desktop-slide: 250ms cubic-bezier(.33, .05, .22, 1);
   grid-template-columns: var(--desktop-rail-width) minmax(0, 1fr);
   /* The first two tracks share the title bar. The office always fills both,
@@ -46,7 +45,7 @@
   padding-block: 7px 5px;
 }
 .agent-control-app[data-desktop="main"]:has(> aside[data-collapsed="true"]) .office-hud {
-  padding-inline-start: calc(var(--desktop-toggle-start) + var(--desktop-toggle-size) + 9px - var(--desktop-rail-width));
+  padding-inline-start: calc(var(--desktop-toggle-start) + var(--toolbar-button-size) + var(--toolbar-gap) - var(--desktop-rail-width));
 }
 
 @media (prefers-reduced-motion: no-preference) {

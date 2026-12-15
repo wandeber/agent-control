@@ -65,9 +65,9 @@ export function DesktopNavigation({ screen, onNavigate }: {
   const toggleLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
   return <>
     <div className={styles.titlebar} data-collapsed={collapsed} data-tauri-drag-region={mac ? "" : undefined}>
-      <button type="button" aria-label={toggleLabel} title={toggleLabel} aria-expanded={!collapsed}
+      <button type="button" className="desktop-sidebar-toggle" aria-label={toggleLabel} title={toggleLabel} aria-expanded={!collapsed}
         aria-controls="desktop-navigation" onClick={() => setCollapsed(!collapsed)}>
-        <PanelLeft size={18} strokeWidth={1.7} aria-hidden="true" />
+        <PanelLeft size={20} aria-hidden="true" />
       </button>
       {screen !== "office" && <span data-tauri-drag-region={mac ? "" : undefined}>
         {destinations.find(item => item.id === screen)?.label}

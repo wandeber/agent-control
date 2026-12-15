@@ -76,7 +76,11 @@
   color: #fff0cb;
   text-shadow: 0 0 5px #ff8cae, 0 1px #67385d;
 }
-.brand > span { font-size: 20px; font-weight: 850; line-height: 1; letter-spacing: -.025em; white-space: nowrap; }
+.brand > span {
+  font: 850 min(20px, 11.6cqw)/1 "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
+  letter-spacing: -.025em;
+  white-space: nowrap;
+}
 .brand > strong { font: 800 9px/1 ui-monospace, monospace; letter-spacing: .13em; text-transform: uppercase; }
 .display {
   display: grid;
@@ -150,7 +154,7 @@
   .mount::before, .mount::after { width: 9px; bottom: 4px; }
   .billboard { grid-template-columns: minmax(0, 1fr) 15px; min-height: 44px; }
   .brand { min-height: 0; padding-block: 3px; }
-  .brand > span { font-size: 15px; }
+  .brand > span { font-size: 12px; }
   .display { display: none; }
   .action svg { height: 16px; }
 }

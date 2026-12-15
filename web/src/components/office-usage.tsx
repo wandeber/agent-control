@@ -143,8 +143,8 @@ export function OfficeUsageBillboard({ selection, label, onDetails }: {
   return <aside className={sign.mount} aria-label="Codex limits and usage">
     <button className={sign.billboard} type="button" onClick={onDetails}
       aria-labelledby="codex-sign-brand codex-sign-action" aria-describedby="codex-sign-reading">
-      <span className={sign.brand} id="codex-sign-brand">
-        <span lang="ko" aria-hidden="true">코덱스</span><strong>Codex</strong>
+      <span className={sign.brand} id="codex-sign-brand" translate="no">
+        <span lang="ja" aria-hidden="true">コーデックス</span><strong>Codex</strong>
       </span>
       <span className={sign.display} id="codex-sign-reading">
         <span className={sign.account}>

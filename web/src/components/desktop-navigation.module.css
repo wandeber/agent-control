@@ -34,12 +34,7 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: var(--desktop-toggle-size);
-  height: 32px;
-  border-radius: 6px;
-  color: #bcbdd0;
 }
-.titlebar button:hover { color: #fff; background: #393a50; }
 
 .rail nav {
   display: grid;
@@ -71,7 +66,7 @@
 .rail button:hover, .connection > button[aria-expanded="true"] { color: #fff; background: #333449; }
 .rail nav button[aria-current="page"] { color: #e6fff6; background: #354c50; font-weight: 625; }
 .rail nav button[aria-current="page"] svg { color: #a0efcf; }
-.titlebar button:focus-visible, .rail button:focus-visible { outline: 2px solid #96e5c7; outline-offset: -2px; }
+.rail button:focus-visible { outline: 2px solid #96e5c7; outline-offset: -2px; }
 .rail kbd { color: #a09eb6; font: 10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
 .rail nav button[aria-current="page"] kbd { color: #b7d2ca; }
 

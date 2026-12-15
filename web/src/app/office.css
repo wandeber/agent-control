@@ -1,3 +1,7 @@
+.agent-control-app {
+  --toolbar-button-size:36px;
+  --toolbar-gap:8px;
+}
 .office-shell {
   position:relative;
   isolation:isolate;
@@ -29,29 +33,33 @@
   align-items:center;
   gap:9px;
 }
+.office-hud, .office-hud-tools { gap:var(--toolbar-gap); }
 .office-hud {
   position:sticky; top:0; z-index:15; min-height:56px; padding:8px clamp(12px,2.4vw,36px);
   color:#fff1d9; background:#1b1b2ef5; border-bottom:2px solid #6b536b; box-shadow:0 3px #211d3588;
 }
 .office-hud svg, .office-sign svg, .office-radio svg, .office-popover svg { flex:none; }
 .office-hud-tools { flex:none; margin-left:auto; }
-.office-hud :is(.office-menu > button, .office-hud-tools > button), .office-go {
-  min-height:36px; border-radius:4px; padding:6px 12px; font-size:14px; font-weight:550; white-space:nowrap;
+.desktop-sidebar-toggle, .office-hud :where(.office-menu > button, .office-hud-tools > button) {
+  min-width:var(--toolbar-button-size); height:var(--toolbar-button-size);
+  border-radius:7px; color:#e8e7f2; justify-content:center;
+  font-size:14px; font-weight:550; white-space:nowrap;
 }
-.office-hud .office-navigation > button { padding-inline:8px; color:#d5c8dd; }
+.office-hud-tools > button:has(> span) { padding-inline:12px; }
+.desktop-sidebar-toggle:hover,
 .office-hud :is(.office-menu > button,.office-hud-tools > button):is(:hover,[aria-expanded=true]):not(:disabled) { background:#383650; color:white; }
+.desktop-sidebar-toggle:focus-visible, .office-shell .office-hud :is(.office-menu > button,.office-hud-tools > button):focus-visible {
+  outline:2px solid #96e5c7; outline-offset:-2px;
+}
 .office-hud .office-go, .office-go {
   color:#182337; background:#94e4bf; box-shadow:inset 0 2px #c5f6db,0 3px #528b83,0 5px #171929;
-  font-weight:700; margin-bottom:2px;
+  font-weight:700;
 }
 .office-hud .office-hud-tools .office-go:hover:enabled,.office-go:hover { background:#b3f2d4; color:#151f31; }
 .office-go:active:enabled { transform:translateY(2px); }
 .office-hud .office-go:disabled { opacity:1; background:#36374e; color:#bcbbcb; box-shadow:none; }
 .office-menu { position:relative; }
-.office-hud :is(.office-company > button, .office-hud-tools > button:has(> svg:only-child)) {
-  width:36px; justify-content:center; padding-inline:0;
-}
-.office-company > button { color-scheme:dark; color:#8ee2c1; }
+.office-company > button { color-scheme:dark; }
 .office-project, .office-radio button strong, .office-sign > button > strong {
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
@@ -182,8 +190,7 @@ html[data-keyboard] .office-sign > button:focus-visible:not([aria-expanded=true]
 @media (max-width:680px) {
   .office-hud { gap:3px; padding:7px 8px; min-height:52px; }
   .office-hud-tools { gap:2px; }
-  .office-hud :is(.office-menu > button,.office-hud-tools > button) { padding:6px 8px; gap:5px; }
-  .office-hud .office-go { padding-inline:11px; }
+  .office-hud-tools > button:has(> span) { padding-inline:6px; gap:5px; }
   .office-project,.office-hud-tools > button > span { display:none; }
   .office-company .office-popover { left:-34px; }
   .office-sign > button, h1.office-sign { font-size:14px; line-height:18px; padding:5px 8px; gap:8px; }
@@ -217,11 +224,9 @@ html[data-keyboard] .office-sign > button:focus-visible:not([aria-expanded=true]
 .office-key b { text-align:center; width:15px; color:#39283c; background:#f6cb72; line-height:16px; }
 .office-shell[data-view=building] .office-radio { flex-wrap:wrap; gap:5px 20px; margin-top:14px; }
 .office-shell[data-view=building] .office-content { width:100%; padding-bottom:1.6dvh; overflow:clip; }
-.office-shell .office-zoom { color:#b8e4de; }
 @media (max-width:480px) {
   .office-hud, .office-hud-tools { gap:4px; }
   .office-hud { padding-inline:7px; }
-  .office-hud :is(.office-menu > button, .office-hud-tools > button) { padding-inline:7px; }
   .office-key { gap:10px; font-size:11px; }
 }
 ::view-transition-group(office-target) {

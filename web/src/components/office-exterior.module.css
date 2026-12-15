@@ -76,7 +76,7 @@
   .signTrack {
     grid-area: 1 / 1;
     place-self: end center;
-    width: 86px;
+    width: 108px;
     margin: 8px 8% 0 0;
   }
 }

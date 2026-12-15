@@ -623,6 +623,8 @@
 }
 
 .message p {
+  -webkit-user-select: text;
+  user-select: text;
   color: var(--chat-ink);
   font-size: 14px;
   line-height: 1.53;
