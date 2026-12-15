@@ -12,6 +12,8 @@ import { join } from "node:path";
 import WebSocket from "ws";
 import { ControllerError } from "../core/errors.js";
 import { codexThreadActivity } from "../core/agent-activity.js";
+import { defaultStatePath } from "../core/paths.js";
+import { CODEX_REALTIME_CONTENT_NOTIFICATIONS, CODEX_VOICE_PING, CodexVoicePresence } from "./codex-voice-presence.js";
 import type {
   AgentAdapter,
   AgentCapabilities,
@@ -151,7 +153,7 @@ export class CodexThreadAdapter implements AgentAdapter {
       };
     }
 
-    const client = new CodexAppServerClient(appServerUrl, authToken);
+    const client = new CodexAppServerClient(appServerUrl, authToken, undefined, stringValue(input.metadata?.permission_db_path));
     try {
       await client.initialize();
       const startResponse = await client.request("thread/start", {
@@ -730,7 +732,10 @@ export class CodexAppServerClient {
   onClose(handler: () => void) { this.closeHandlers.add(handler); return () => { this.closeHandlers.delete(handler); }; }
   respond(id: string | number, result: unknown) { if (!this.isConnected()) throw new Error("Approval connection disconnected."); this.sendJson({ id, result }); }
   closeUnlessRetained() { if (!this.retainForApprovals) this.close(); }
-  private notifyClosed() { for (const handler of [...this.closeHandlers]) handler(); }
+  private notifyClosed() {
+    this.voicePresence.clear();
+    for (const handler of [...this.closeHandlers]) handler();
+  }
   private socket: WebSocket | null = null;
   private process: ChildProcessWithoutNullStreams | null = null;
   private readonly ownedProcesses = new Map<ChildProcessWithoutNullStreams, Promise<void>>();
@@ -740,12 +745,30 @@ export class CodexAppServerClient {
   private nextId = 1;
   private readonly pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private readonly notificationHandlers = new Set<(notification: JsonRpcNotification) => void>();
+  private readonly voicePresence: CodexVoicePresence;
 
   constructor(
     private readonly url: string,
     private readonly authToken?: string,
-    private readonly stdioCommand?: string | StdioProcessSpec
-  ) {}
+    private readonly stdioCommand?: string | StdioProcessSpec,
+    voiceDbPath = defaultStatePath()
+  ) {
+    this.voicePresence = new CodexVoicePresence(voiceDbPath, () => {
+      if (this.process && !this.process.killed) {
+        this.voicePresence.heartbeat();
+        return;
+      }
+      const socket = this.socket;
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      try {
+        socket.ping(CODEX_VOICE_PING, undefined, error => {
+          if (error && this.socket === socket) this.voicePresence.clear();
+        });
+      } catch {
+        this.voicePresence.clear();
+      }
+    });
+  }
 
   async initialize(): Promise<void> {
     await this.connect();
@@ -754,7 +777,7 @@ export class CodexAppServerClient {
     // needs to keep a long transcript stream in memory.
     await this.request("initialize", {
       clientInfo: { name: "agent-control", title: "Agent Control", version: "0.1.0" },
-      capabilities: { experimentalApi: true }
+      capabilities: { experimentalApi: true, optOutNotificationMethods: CODEX_REALTIME_CONTENT_NOTIFICATIONS }
     });
     this.notify("initialized", {});
   }
@@ -776,6 +799,7 @@ export class CodexAppServerClient {
     const response = new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
+    if (method === "thread/unsubscribe") this.voicePresence.observe(method, params);
     try { this.sendJson({ id, method, params }); }
     catch (error) { this.pending.get(id)?.reject(error instanceof Error ? error : new Error(String(error))); this.pending.delete(id); }
     return response;
@@ -907,6 +931,7 @@ export class CodexAppServerClient {
         resolve();
       });
       child.once("error", (error) => {
+        if (this.process === child) this.voicePresence.clear();
         clearTimeout(timeout);
         reject(
           new ControllerError(`Codex app-server stdio failed to start: ${error.message}`, "backend_unavailable", {
@@ -952,6 +977,7 @@ export class CodexAppServerClient {
         resolve();
       });
       socket.once("error", (error) => {
+        if (this.socket === socket) this.voicePresence.clear();
         clearTimeout(timeout);
         reject(
           new ControllerError(`Codex app-server connection failed: ${error.message}`, "backend_unavailable", {
@@ -959,7 +985,7 @@ export class CodexAppServerClient {
           })
         );
       });
-      socket.on("message", (raw) => { if (this.socket === socket) this.handleMessage(String(raw)); });
+      this.listenToSocket(socket);
       socket.on("close", () => {
         if (this.socket !== socket) return;
         this.socket = null;
@@ -1011,6 +1037,7 @@ export class CodexAppServerClient {
         resolve();
       });
       socket.once("error", (error) => {
+        if (this.socket === socket) this.voicePresence.clear();
         clearTimeout(timeout);
         reject(
           new ControllerError(`Codex app-server Unix socket connection failed: ${error.message}`, "backend_unavailable", {
@@ -1019,7 +1046,7 @@ export class CodexAppServerClient {
           })
         );
       });
-      socket.on("message", (raw) => { if (this.socket === socket) this.handleMessage(String(raw)); });
+      this.listenToSocket(socket);
       socket.on("close", () => {
         if (this.socket !== socket) return;
         this.socket = null;
@@ -1034,6 +1061,13 @@ export class CodexAppServerClient {
         }
         this.pending.clear();
       });
+    });
+  }
+
+  private listenToSocket(socket: WebSocket): void {
+    socket.on("message", (raw) => { if (this.socket === socket) this.handleMessage(String(raw)); });
+    socket.on("pong", (data) => {
+      if (this.socket === socket && data.equals(CODEX_VOICE_PING)) this.voicePresence.heartbeat();
     });
   }
 
@@ -1066,6 +1100,8 @@ export class CodexAppServerClient {
     // cheap request/response bridge, so it only resolves matching responses.
     if (message.id === undefined) {
       if (typeof message.method === "string") {
+        if (CODEX_REALTIME_CONTENT_NOTIFICATIONS.includes(message.method)) return;
+        if (this.isConnected()) this.voicePresence.observe(message.method, message.params);
         const notification = { method: message.method, params: message.params };
         for (const handler of this.notificationHandlers) {
           handler(notification);
@@ -1222,7 +1258,7 @@ function isTimeoutError(error: unknown): boolean {
 }
 
 function createAppServerClient(data: CodexThreadHandleData): CodexAppServerClient {
-  return new CodexAppServerClient(resolveAppServerUrl(undefined, undefined, data), resolveAuthToken(undefined, data));
+  return new CodexAppServerClient(resolveAppServerUrl(undefined, undefined, data), resolveAuthToken(undefined, data), undefined, data.access_db_path);
 }
 
 function createCompatibilityAppServerClient(data: CodexThreadHandleData): CodexAppServerClient | null {

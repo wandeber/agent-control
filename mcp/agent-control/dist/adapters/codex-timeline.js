@@ -3,7 +3,7 @@ import { codexUsagePaths } from "./codex-session.js";
 const cache = new Map();
 // Only explicit waiting operations are idle. Ordinary tools and silence remain
 // part of the active turn; generic exec wrappers can contain useful work too.
-function isWait(name, namespace) {
+export function isWait(name, namespace) {
     return (name === "wait" && (namespace == null || namespace === "functions")) ||
         (name === "request_user_input" && (namespace == null || namespace === "functions")) ||
         (name === "wait_agent" && namespace === "collaboration") ||

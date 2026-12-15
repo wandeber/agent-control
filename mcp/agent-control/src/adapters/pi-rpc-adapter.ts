@@ -157,8 +157,8 @@ export class PiRpcAdapter implements AgentAdapter {
     await this.launch(data, input.prompt ?? "", false);
     return { backend: this.kind, id: input.agent.agent_id, data: { ...data } };
   }
-  private async launch(data: Data, prompt: string, initial: boolean): Promise<string> {
-    const id = enqueuePiJob(data.dir, { ...data.job, prompt }, initial);
+  private async launch(data: Data, prompt: string, initial: boolean, sourceThreadId?: string): Promise<string> {
+    const id = enqueuePiJob(data.dir, { ...data.job, prompt, source_thread_id: sourceThreadId }, initial);
     const bundled = fileURLToPath(new URL("./pi-rpc-runner.js", import.meta.url));
     const runner = existsSync(bundled) ? bundled : fileURLToPath(new URL("../../dist/adapters/pi-rpc-runner.js", import.meta.url));
     const env = { ...process.env }; delete env.AGENT_CONTROL_TOKEN; delete env.AGENT_CONTROL_ADMIN_KEY; delete env.CODEX_THREAD_ID; delete env.AGENT_CONTROL_REQUESTER_THREAD_ID;
@@ -181,7 +181,8 @@ export class PiRpcAdapter implements AgentAdapter {
   async sendMessageWithReceipt(handle: AgentHandle, message: AgentMessageInput) {
     const data = handle.data as unknown as Data;
     this.state(data);
-    const id = await this.launch(data, message.message, false);
+    const source = message.metadata?.source_thread_id;
+    const id = await this.launch(data, message.message, false, typeof source === "string" ? source : undefined);
     return { delivered: false as const, queued: true, message_id: id, orchestrator_action: null };
   }
   async getStatus(handle: AgentHandle): Promise<AgentStatusSnapshot> {

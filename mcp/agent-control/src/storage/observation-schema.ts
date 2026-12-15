@@ -50,6 +50,12 @@ export function initializeObservationSchema(db: Database.Database): void {
         agent_id text primary key references agents(agent_id) on delete cascade,
         activity_json text not null
       );
+      create table if not exists codex_voice_presence (
+        connection_id text not null,
+        thread_id text not null,
+        expires_at integer not null,
+        primary key(connection_id, thread_id)
+      );
       create table if not exists run_conversation_usage (
         run_id text not null references runs(run_id) on delete cascade,
         agent_id text not null references agents(agent_id) on delete cascade,

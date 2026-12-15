@@ -7,7 +7,7 @@ const cache = new Map<string, { signature: string; value: NativeTimeline }>();
 
 // Only explicit waiting operations are idle. Ordinary tools and silence remain
 // part of the active turn; generic exec wrappers can contain useful work too.
-function isWait(name: unknown, namespace: unknown): boolean {
+export function isWait(name: unknown, namespace: unknown): boolean {
   return (name === "wait" && (namespace == null || namespace === "functions")) ||
     (name === "request_user_input" && (namespace == null || namespace === "functions")) ||
     (name === "wait_agent" && namespace === "collaboration") ||

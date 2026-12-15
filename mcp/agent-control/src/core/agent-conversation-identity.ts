@@ -19,6 +19,14 @@ export function agentConversationThreadId(agent: AgentRecord): string | null {
       : agent.backend === "codex-subagent" ? agent.backend_handle?.native_agent_id : null;
     return typeof value === "string" && value.length > 0 ? value : null;
   }
+  const value = supervisorState(agent)?.[binding.key];
+  return typeof value === "string" && threadIdPattern.test(value) ? value : null;
+}
+
+/** Pi's tool host thread and the Pi session itself have distinct identities. */
+export function supervisorState(agent: Pick<AgentRecord, "backend" | "backend_handle" | "unregistered_at" | "run_id" | "agent_id">): Record<string, unknown> | null {
+  const binding = harnessForBackend(agent.backend)?.conversationState;
+  if (!binding || agent.unregistered_at || agent.backend === "codex-thread") return null;
   const dir = agent.backend_handle?.dir;
   if (typeof dir !== "string" || !dir) return null;
   let fd: number | undefined;
@@ -35,10 +43,9 @@ export function agentConversationThreadId(agent: AgentRecord): string | null {
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16 * 1024) return null;
     const state = JSON.parse(readFileSync(fd, "utf8")) as Record<string, unknown>;
     if (!state || typeof state !== "object" || Array.isArray(state) ||
-        typeof state[binding.key] !== "string" || !threadIdPattern.test(state[binding.key] as string) ||
         typeof state.status !== "string" || !cliStatuses.has(state.status) ||
         typeof state.updated_at !== "string" || !Number.isFinite(Date.parse(state.updated_at))) return null;
-    return state[binding.key] as string;
+    return state;
   } catch {
     // Missing, rotating or malformed supervisor state never authenticates a
     // request. Explicit worker credentials remain a separate supported path.

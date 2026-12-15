@@ -4454,6 +4454,16 @@ export class AgentController {
             return requireCleanup(`backend_start_response_after_${attempt.phase}`, startState);
         });
     }
+    // A browser conversation has no worker brief. Keep the user's prompt intact
+    // in both the native history and the Agent Control journal.
+    async startChat(input) {
+        const run = this.createRun({ title: input.title, repoDir: input.directory });
+        const model = input.backend === "pi-rpc" ? input.provider + "/" + input.model : input.model;
+        const agent = this.registerAgent({ runId: run.run_id, repoDir: input.directory, role: "chat",
+            backend: input.backend, title: input.title, model });
+        return this.startAgentExecution({ agentId: agent.agent_id, prompt: input.text, model,
+            metadata: { sandbox: input.sandbox, model_provider: input.provider, reasoning_effort: input.effort } });
+    }
     async startAgent(input) {
         const agent = this.getAgent(input.agentId);
         const observer = this.ensureRequester(agent.run_id, input);
@@ -4988,7 +4998,10 @@ export class AgentController {
             clearInterval(timer);
         };
     }
-    async sendMessage(agentId, message) {
+    sendMessageFromMcp(agentId, message) {
+        return this.sendMessage(agentId, message, undefined, currentMcpThreadId());
+    }
+    async sendMessage(agentId, message, selection, sourceThreadId) {
         const existing = this.getAgent(agentId);
         const agent = existing.backend === "codex-session"
             ? await this.refreshAgentStatus(agentId) : existing;
@@ -5020,6 +5033,14 @@ export class AgentController {
             };
         }
         const handle = this.requireHandle(agent);
+        if (selection) {
+            if (agent.backend !== "codex-cli" || agent.role !== "chat" || handle.data.profile ||
+                handle.data.flow_instance_id || handle.data.snapshot_hash || handle.data.model_provider !== selection.provider) {
+                throw new ControllerError("This agent uses a fixed configuration.", "unsupported_operation");
+            }
+            handle.data = { ...handle.data, model: selection.model, resolved_model: selection.model,
+                reasoning_effort: selection.effort };
+        }
         const sendAttemptId = newId("sendattempt");
         const acceptanceKey = `send:${agentId}:${sendAttemptId}`;
         // Crossing the adapter invocation boundary makes acceptance uncertain even
@@ -5052,6 +5073,7 @@ export class AgentController {
             const input = {
                 message,
                 metadata: { agentToken: this.issueAgentToken(agentId),
+                    ...(sourceThreadId && agent.backend === "pi-rpc" ? { source_thread_id: sourceThreadId } : {}),
                     ...(agent.backend === "codex-session" && this.store.db.name !== ":memory:" ? {
                         dispatch_fence: { database: this.store.db.name, agent_id: agentId, run_id: agent.run_id }
                     } : {}) }
@@ -5119,7 +5141,8 @@ export class AgentController {
             claimOwnerId: this.controllerInstanceId,
             outcome: "succeeded",
             status: "running",
-            failureReason: null
+            failureReason: null,
+            ...(selection ? { chat: { model: selection.model, handle: handle.data } } : {})
         });
         const completedAfterStop = this.hasDurableStopIntent(completion.agent);
         const event = this.emit({

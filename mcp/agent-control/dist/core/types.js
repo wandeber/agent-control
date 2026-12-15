@@ -1,16 +1,4 @@
-export const AGENT_STATUSES = [
-    "planned",
-    "queued",
-    "starting",
-    "running",
-    "waiting_for_input",
-    "completed",
-    "failed",
-    "blocked",
-    "stopping",
-    "stopped",
-    "unknown"
-];
+export { AGENT_STATUSES } from "./agent-status.js";
 export const FAILURE_REASONS = [
     "backend_unavailable",
     "auth_required",

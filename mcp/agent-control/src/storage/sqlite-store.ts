@@ -387,6 +387,7 @@ export class SqliteStore {
     agentId: string,
     patch: {
       backendHandle?: Record<string, unknown> | null;
+      model?: string;
       status: AgentStatus;
       failureReason: FailureReason | null;
     },
@@ -402,6 +403,10 @@ export class SqliteStore {
       // The same conditional write that accepts new work advances the refresh
       // fence. A stop that wins the predicate race prevents both changes.
       assignments.push("work_generation = work_generation + 1");
+    }
+    if (patch.model !== undefined) {
+      assignments.push("model = ?");
+      values.push(patch.model);
     }
     if ("backendHandle" in patch) {
       assignments.unshift("backend_handle_json = ?");
@@ -581,6 +586,7 @@ export class SqliteStore {
     acceptanceKey: string;
     claimOwnerId: string;
     outcome: "succeeded" | "ambiguous";
+    chat?: { model: string; handle: Record<string, unknown> };
     status: AgentStatus;
     failureReason: FailureReason | null;
   }): { agent: AgentRecord; completed: boolean; attemptOwnedAgent: boolean } {
@@ -644,7 +650,8 @@ export class SqliteStore {
         }
         this.updateAgentForNewWork(
           input.agentId,
-          { status: input.status, failureReason: input.failureReason },
+          { status: input.status, failureReason: input.failureReason,
+            ...(input.chat ? { model: input.chat.model, backendHandle: input.chat.handle } : {}) },
           {
             expectedWorkGeneration: workGeneration,
             expectedWorkRevision: completionRevision

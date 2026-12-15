@@ -21,7 +21,7 @@ const count = (v: unknown): number | null => typeof v === "number" && Number.isS
 const usageFields = ["input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens"] as const;
 type SessionBaseline = AgentUsageObservation & { rollout_path?: string; rollout_usage_index?: number };
 
-function belongsToThread(path: string, home: string, threadId: string): boolean {
+export function belongsToThread(path: string, home: string, threadId: string): boolean {
   let fd: number | undefined;
   try {
     const actual = realpathSync(path);

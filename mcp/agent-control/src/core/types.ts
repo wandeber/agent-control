@@ -1,19 +1,6 @@
 import type { UserQuestionRequest } from "./user-questions.js";
-export const AGENT_STATUSES = [
-  "planned",
-  "queued",
-  "starting",
-  "running",
-  "waiting_for_input",
-  "completed",
-  "failed",
-  "blocked",
-  "stopping",
-  "stopped",
-  "unknown"
-] as const;
-
-export type AgentStatus = (typeof AGENT_STATUSES)[number];
+import type { AgentStatus } from "./agent-status.js";
+export { AGENT_STATUSES, type AgentStatus } from "./agent-status.js";
 
 export const FAILURE_REASONS = [
   "backend_unavailable",

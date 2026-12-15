@@ -11,7 +11,7 @@ import { ControllerError } from "../core/errors.js";
 const cache = new Map();
 const count = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 const usageFields = ["input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens"];
-function belongsToThread(path, home, threadId) {
+export function belongsToThread(path, home, threadId) {
     let fd;
     try {
         const actual = realpathSync(path);

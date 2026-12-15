@@ -39,7 +39,7 @@ export async function runInteractiveCliTurn(job, control) {
         ],
         cwd: job.cwd,
         detached: true
-    });
+    }, job.db_path);
     const db = new Database(job.db_path);
     db.pragma("busy_timeout = 5000");
     const access = new AgentAccessStore(db);

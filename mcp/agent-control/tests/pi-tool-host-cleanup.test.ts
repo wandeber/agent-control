@@ -54,14 +54,19 @@ else if(command.type==='prompt'){fs.writeFileSync(path.join(process.env.TMPDIR,'
     expect(allowed.includes("tool_search")).toBe(fixture.deferred);
     expect(readFileSync(join(dir, "stderr.log"), "utf8")).toContain("Pi tool attestation verified");
     if (["restore", "unsafe-history"].includes(catalog)) {
-      enqueuePiJob(dir, { ...job, prompt: "reuse the remembered tool" }, false); await supervisePi(dir);
+      const source = "01903d7c-ddcf-7296-a957-fd177a6d727c";
+      const message = enqueuePiJob(dir, { ...job, prompt: "reuse the remembered tool", source_thread_id: source }, false);
+      expect(readPiState(dir).deliveries).toBeUndefined();
+      await supervisePi(dir);
       const continued = readPiState(dir);
       expect(continued.session_id).toBe(previous.session_id); expect(continued.session_file).toBe(previous.session_file);
       const prompts = readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(line => line && JSON.parse(line).type === "agent_control.prompt");
       if (catalog === "unsafe-history") {
         expect(continued.status).toBe("failed"); expect(continued.error?.message).toContain("historical tool loadout"); expect(prompts).toHaveLength(1);
+        expect(continued.deliveries).toBeUndefined();
       } else {
         expect(continued.status).toBe("completed"); expect(prompts).toHaveLength(2);
+        expect(continued.deliveries).toEqual([{ message_id: message, source_thread_id: source, delivered_at: expect.any(Number) }]);
         const checks = readFileSync(join(dir, "stderr.log"), "utf8").trim().split("\n").filter(line => line.startsWith("Pi tool attestation verified:")).map(line => JSON.parse(line.slice(line.indexOf(":") + 1)));
         expect(checks[1].restored_tools).toEqual([fixture.tools[1]]);
         expect(checks[1].observed_active).toContain(fixture.tools[1]); expect(checks[1].observed_active).not.toContain(fixture.tools[2]);

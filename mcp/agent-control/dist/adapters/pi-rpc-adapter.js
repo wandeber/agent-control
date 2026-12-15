@@ -200,8 +200,8 @@ export class PiRpcAdapter {
         await this.launch(data, input.prompt ?? "", false);
         return { backend: this.kind, id: input.agent.agent_id, data: { ...data } };
     }
-    async launch(data, prompt, initial) {
-        const id = enqueuePiJob(data.dir, { ...data.job, prompt }, initial);
+    async launch(data, prompt, initial, sourceThreadId) {
+        const id = enqueuePiJob(data.dir, { ...data.job, prompt, source_thread_id: sourceThreadId }, initial);
         const bundled = fileURLToPath(new URL("./pi-rpc-runner.js", import.meta.url));
         const runner = existsSync(bundled) ? bundled : fileURLToPath(new URL("../../dist/adapters/pi-rpc-runner.js", import.meta.url));
         const env = { ...process.env };
@@ -233,7 +233,8 @@ export class PiRpcAdapter {
     async sendMessageWithReceipt(handle, message) {
         const data = handle.data;
         this.state(data);
-        const id = await this.launch(data, message.message, false);
+        const source = message.metadata?.source_thread_id;
+        const id = await this.launch(data, message.message, false, typeof source === "string" ? source : undefined);
         return { delivered: false, queued: true, message_id: id, orchestrator_action: null };
     }
     async getStatus(handle) {

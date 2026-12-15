@@ -243,7 +243,7 @@ describe("CodexThreadAdapter", () => {
     expect((await adapter.readLatest(handle, { limit: 2 })).map(message => message.text)).toEqual(["Earlier", "Latest"]);
     expect((await adapter.readLatest(handle, { limit: 1 })).map(message => message.text)).toEqual(["Latest"]);
     expect(await adapter.getStatus(handle)).toMatchObject({ status: "failed", data: { latestTurnId: "latest" } });
-    expect(requests.find(request => request.method === "initialize")?.params.capabilities).toEqual({ experimentalApi: true });
+    expect(requests.find(request => request.method === "initialize")?.params.capabilities.experimentalApi).toBe(true);
     expect(requests.filter(request => request.method === "thread/turns/list").map(request => request.params)).toEqual(
       Array.from({ length: 3 }, () => [
         { threadId: "thread-1", limit: 50, sortDirection: "asc", itemsView: "full" },

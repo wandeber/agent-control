@@ -21,6 +21,7 @@ export interface PiJob {
   sandbox: PiSandbox;
   config_hash: string;
   prompt: string;
+  source_thread_id?: string;
   agent_id?: string;
   run_id?: string;
   db_path?: string;
@@ -40,6 +41,7 @@ export interface PiState {
   model_hash?: string;
   tool_host_thread_id?: string;
   tool_catalog_hash?: string;
+  deliveries?: { message_id: string; source_thread_id: string; delivered_at: number }[];
   exit_code?: number | null;
   error?: ReturnType<typeof workerError>;
 }
@@ -354,6 +356,16 @@ async function runPiTurn(dir: string, entry: Entry): Promise<void> {
     const accepted = await acceptedPromise;
     const disposition = (accepted.data as Record<string, unknown> | undefined)?.disposition;
     if (disposition !== "started") throw unavailable("Pi did not start the requested prompt; no completed model turn was established.");
+    const from = job.source_thread_id;
+    if (from && !entry.initial) {
+      try {
+        locked(dir, () => {
+          const state = readPiState(dir);
+          const delivery = { message_id: entry.id, source_thread_id: from, delivered_at: Date.now() };
+          writePiState(dir, { ...state, deliveries: [...state.deliveries ?? [], delivery].slice(-32) });
+        });
+      } catch { /* Office observation must not change the running turn. */ }
+    }
     await exit;
     if (!settled && !requestedStop) throw new Error("Pi exited without an agent_settled completion event.");
     if (!requestedStop && (exitCode !== 0 || aborted || !lastAssistant || ["error", "aborted", "pending", "toolUse"].includes(String(lastAssistant.stopReason)))) {
@@ -398,8 +410,9 @@ async function runPiTurn(dir: string, entry: Entry): Promise<void> {
       entry.status = cancelled ? "cancelled" : requestedStop === "interrupt" ? "interrupted" : failure ? "failed" : "completed";
       entry.job.prompt = ""; saveEntry(dir, entry);
       appendFileSync(join(dir, "events.jsonl"), JSON.stringify({ type: "agent_control.turn_finished", status, created_at: now(), turn_id: entry.id }) + "\n", { mode: 0o600 });
+      const state = readPiState(dir);
       writePiState(dir, { status: !cancelled && entries(dir).some(item => item.status === "pending") ? "queued" : status,
-        session_id: sessionId, session_file: sessionFile, model_hash: modelHash, tool_catalog_hash: readPiState(dir).tool_catalog_hash, exit_code: exitCode,
+        session_id: sessionId, session_file: sessionFile, model_hash: modelHash, tool_catalog_hash: state.tool_catalog_hash, deliveries: state.deliveries, exit_code: exitCode,
         ...(failure ? { error: workerError(failure) } : {}), updated_at: now() });
     });
   }

@@ -270,6 +270,10 @@ export class SqliteStore {
             // fence. A stop that wins the predicate race prevents both changes.
             assignments.push("work_generation = work_generation + 1");
         }
+        if (patch.model !== undefined) {
+            assignments.push("model = ?");
+            values.push(patch.model);
+        }
         if ("backendHandle" in patch) {
             assignments.unshift("backend_handle_json = ?");
             values.unshift(patch.backendHandle ? JSON.stringify(patch.backendHandle) : null);
@@ -429,7 +433,8 @@ export class SqliteStore {
                 if (revision.changes !== 1) {
                     throw new Error(`Agent work revision changed while completing accepted work: ${input.agentId}`);
                 }
-                this.updateAgentForNewWork(input.agentId, { status: input.status, failureReason: input.failureReason }, {
+                this.updateAgentForNewWork(input.agentId, { status: input.status, failureReason: input.failureReason,
+                    ...(input.chat ? { model: input.chat.model, backendHandle: input.chat.handle } : {}) }, {
                     expectedWorkGeneration: workGeneration,
                     expectedWorkRevision: completionRevision
                 });
