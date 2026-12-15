@@ -95,7 +95,8 @@ export function focusedAgentId(snapshot: DashboardSnapshot, selected: string | n
 }
 
 export function primaryAgentRelations(snapshot: DashboardSnapshot, relations: GraphRelation[]): GraphRelation[] {
-  const model = buildFlowVisualModel(snapshot);
+  // Automatic routing nodes have no worker. Keep handoffs attached to the originating phase.
+  const model = buildFlowVisualModel(snapshot, { routingDiamonds: false });
   if (!model) {
     // Free workers have no declared phase order: retain real structural links.
     return relations.filter((relation) => relation.type === "parent_child" || relation.type === "handoff");

@@ -61,7 +61,7 @@ const STEPS_PER_ROW = 8;
 const VIRTUAL_X_GAP = 142;
 const VIRTUAL_Y_GAP = 62;
 
-export function buildFlowVisualModel(snapshot: DashboardSnapshot): FlowVisualModel | null {
+export function buildFlowVisualModel(snapshot: DashboardSnapshot, options?: { routingDiamonds?: boolean }): FlowVisualModel | null {
   const instance = selectFlowInstance(snapshot);
   if (!instance) {
     return null;
@@ -156,7 +156,7 @@ export function buildFlowVisualModel(snapshot: DashboardSnapshot): FlowVisualMod
     }
   }
 
-  const graph = addAutomaticBranches([...nodes.values()], edges);
+  const graph = options?.routingDiamonds === false ? { nodes: [...nodes.values()], edges } : addAutomaticBranches([...nodes.values()], edges);
   for (const question of snapshot.user_questions ?? []) {
     const origin = question.flow_context;
     if (question.state !== "pending" || origin?.flow_instance_id !== instance.flow_instance_id) continue;
