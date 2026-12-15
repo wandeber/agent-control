@@ -7,11 +7,25 @@ import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { createController } from "./core/factory.js";
 import { AgentDefinitionService } from "./agent-definitions.js";
-import { errorToPayload } from "./core/errors.js";
+import { GroupService } from "./groups.js";
+import { ControllerError, errorToPayload } from "./core/errors.js";
 import { resolveAdminKey } from "./core/identity.js";
+import { ActivityMonitor } from "./activity/monitor.js";
+import { ChatService } from "./activity/chat.js";
+import { DictationEngine } from "./activity/dictation.js";
+import { OFFICE_CONSOLE_POLL, OfficeConsoleBroker, officeConsolePollSchema } from "./office-console-broker.js";
+import { resolveOfficeDestination } from "./office-console-destinations.js";
+import { readUsageAttribution } from "./usage/attribution.js";
+import { UsageDashboardService } from "./usage/service.js";
 export async function startControlServer(options) {
     const { controller, store } = createController();
     const agentDefinitions = new AgentDefinitionService(controller);
+    const activity = new ActivityMonitor(store);
+    const offices = new GroupService(store, agentDefinitions);
+    const chat = new ChatService(store, controller, activity, offices);
+    const dictation = new DictationEngine();
+    const usage = new UsageDashboardService(() => readUsageAttribution(store, agentDefinitions.list().agents));
+    const officeConsole = new OfficeConsoleBroker(input => resolveOfficeDestination(input, { offices, activity, chat }));
     let uiOrigin = options.uiOrigin;
     const permissionTokens = new Map();
     let closing = false;
@@ -28,17 +42,21 @@ export async function startControlServer(options) {
             return;
         }
         const approvalRoute = request.url?.startsWith("/api/control/permissions/") || request.url?.startsWith("/api/control/canvas/") || request.url?.startsWith("/api/control/questions/");
-        const catalogRoute = request.url?.startsWith("/api/control/agent-definitions") === true;
-        if (approvalRoute || catalogRoute) {
+        const officeRoute = request.url?.startsWith("/api/control/office") === true;
+        const catalogRoute = officeRoute || request.url?.startsWith("/api/control/agent-definitions") === true;
+        const activityRoute = request.url?.startsWith("/api/control/activity") === true;
+        const chatRoute = request.url?.startsWith("/api/control/chat/") === true;
+        const usageRoute = request.url?.startsWith("/api/control/usage") === true;
+        if (approvalRoute || catalogRoute || activityRoute || chatRoute || usageRoute) {
             const expectedHost = `localhost:${server.address()?.port}`;
             if (!["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "") || !uiOrigin || request.headers.origin !== uiOrigin || request.headers.host !== expectedHost || request.headers["sec-fetch-site"] === "cross-site") {
-                sendJson(response, 403, { error: catalogRoute ? "Configured agents require the configured local console origin." : "Permission decisions require the configured local console origin." });
+                sendJson(response, 403, { error: chatRoute ? "Chat requires the configured local console origin." : activityRoute ? "Activity requires the configured local console origin." : usageRoute ? "Usage requires the configured local console origin." : catalogRoute ? "Configured agents require the configured local console origin." : "Permission decisions require the configured local console origin." });
                 return;
             }
             response.setHeader("Access-Control-Allow-Origin", uiOrigin);
             response.setHeader("Vary", "Origin");
             response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Agent-Control-Permission");
-            response.setHeader("Access-Control-Allow-Methods", catalogRoute ? "GET, POST, DELETE, OPTIONS" : "POST, OPTIONS");
+            response.setHeader("Access-Control-Allow-Methods", chatRoute ? "GET, POST, OPTIONS" : activityRoute || usageRoute ? "GET, OPTIONS" : catalogRoute ? "GET, POST, DELETE, OPTIONS" : "POST, OPTIONS");
         }
         else
             setCorsHeaders(response);
@@ -55,6 +73,8 @@ export async function startControlServer(options) {
                     status: "ok",
                     endpoints: [
                         "/api/control/health",
+                        "/api/control/activity",
+                        "/api/control/usage",
                         "/api/control/snapshot",
                         "/api/control/auth/orchestrator-login",
                         "/api/control/runs",
@@ -70,6 +90,113 @@ export async function startControlServer(options) {
                     ok: true,
                     name: "Agent Control API"
                 });
+                return;
+            }
+            if (usageRoute) {
+                response.setHeader("Cache-Control", "no-store");
+                if (request.method !== "GET")
+                    sendJson(response, 405, { error: "Usage is read-only." });
+                else if (url.pathname === "/api/control/usage")
+                    sendJson(response, 200, await usage.read(url.searchParams));
+                else if (url.pathname === "/api/control/usage/limits")
+                    sendJson(response, 200, await usage.limits(url.searchParams));
+                else
+                    sendJson(response, 404, { error: "Unknown usage operation." });
+                return;
+            }
+            if (chatRoute) {
+                response.setHeader("Cache-Control", "no-store");
+                if (request.method === "GET" && url.pathname === "/api/control/chat/projects") {
+                    sendJson(response, 200, await chat.projects());
+                }
+                else if (request.method === "GET" && url.pathname === "/api/control/chat/options") {
+                    sendJson(response, 200, await chat.options(url.searchParams));
+                }
+                else if (request.method === "POST" && url.pathname === "/api/control/chat/send") {
+                    sendJson(response, 202, await chat.send(await readJson(request, 300_000)));
+                }
+                else if (request.method === "POST" && url.pathname === "/api/control/chat/transcribe") {
+                    const abort = new AbortController();
+                    response.once("close", () => { if (!response.writableFinished)
+                        abort.abort(); });
+                    const audio = await readBody(request, 16 * 1024 * 1024);
+                    const mode = url.searchParams.get("mode") ?? "local";
+                    if (mode !== "local" && mode !== "external")
+                        throw new ControllerError("Invalid dictation mode.", "validation");
+                    const text = await dictation.transcribe(audio, request.headers["content-type"] ?? "", {
+                        mode, endpoint: url.searchParams.get("endpoint") ?? undefined, model: url.searchParams.get("model") ?? undefined
+                    }, abort.signal);
+                    sendJson(response, 200, { text });
+                }
+                else
+                    sendJson(response, 404, { error: "Unknown chat operation." });
+                return;
+            }
+            if (activityRoute) {
+                if (request.method !== "GET")
+                    sendJson(response, 405, { error: "Read-only endpoint." });
+                else if (url.pathname === "/api/control/activity")
+                    sendJson(response, 200, chat.locate(await activity.snapshot(url.searchParams.get("history") === "all")));
+                else if (url.pathname === "/api/control/activity/messages") {
+                    const before = numberParam(url.searchParams.get("before"), 0);
+                    sendJson(response, 200, activity.messages(url.searchParams.get("id") ?? "", Number.isSafeInteger(before) && before > 0 ? before : undefined, url.searchParams.get("tools") === "1"));
+                }
+                else
+                    sendJson(response, 404, { error: "Not found." });
+                return;
+            }
+            if (officeRoute) {
+                if (url.pathname === OFFICE_CONSOLE_POLL) {
+                    if (request.method !== "POST")
+                        sendJson(response, 405, { error: "Unsupported method." });
+                    else {
+                        const input = officeConsolePollSchema.safeParse(await readJson(request, 4_096));
+                        if (input.success)
+                            sendJson(response, 200, officeConsole.poll(input.data));
+                        else
+                            sendJson(response, 400, { error: "Invalid Office console poll." });
+                    }
+                    return;
+                }
+                const path = url.pathname.slice("/api/control/office".length);
+                const id = url.searchParams.get("id") ?? "";
+                if (request.method === "GET") {
+                    if (!path)
+                        sendJson(response, 200, offices.list());
+                    else if (path === "/state")
+                        sendJson(response, 200, offices.state(id));
+                    else if (path === "/result")
+                        sendJson(response, 200, offices.result(id, url.searchParams.get("jobId") ?? ""));
+                    else if (path === "/posts")
+                        sendJson(response, 200, offices.channels.list(id, url.searchParams.get("departmentId") ?? undefined, url.searchParams.get("definitionId") ?? undefined));
+                    else if (path === "/history") {
+                        const params = url.searchParams;
+                        sendJson(response, 200, offices.channels.history(id, params.get("from") ?? "", params.get("to") ?? "", params.has("before") ? Number(params.get("before")) : undefined, params.get("definitionId") ?? undefined, params.get("recipientId") ?? undefined));
+                    }
+                    else if (path === "/appearances")
+                        sendJson(response, 200, offices.appearances());
+                    else if (path === "/sprite")
+                        sendJson(response, 200, offices.sprite(url.searchParams.get("hash") ?? ""));
+                    else
+                        sendJson(response, 404, { error: "Not found." });
+                }
+                else if (request.method === "POST") {
+                    const body = await readJson(request, 3_100_000);
+                    if (path === "/save")
+                        sendJson(response, 200, offices.save(body));
+                    else if (path === "/launch")
+                        sendJson(response, 202, await offices.launch(body));
+                    else if (path === "/stop")
+                        sendJson(response, 200, await offices.stop(body));
+                    else if (path === "/post")
+                        sendJson(response, 200, offices.post(body));
+                    else if (path === "/appearance")
+                        sendJson(response, 200, offices.setAppearance(body));
+                    else
+                        sendJson(response, 404, { error: "Not found." });
+                }
+                else
+                    sendJson(response, 405, { error: "Unsupported method." });
                 return;
             }
             if (catalogRoute) {
@@ -175,7 +302,23 @@ export async function startControlServer(options) {
             sendJson(response, 404, { error: "Not found." });
         }
         catch (error) {
+            if (activityRoute) {
+                sendJson(response, 503, { error: "Activity is temporarily unavailable." });
+                return;
+            }
+            if (usageRoute) {
+                if (error instanceof ControllerError && error.reason === "validation")
+                    sendJson(response, 400, { error: error.message });
+                else
+                    sendJson(response, 503, { error: "Usage is temporarily unavailable." });
+                return;
+            }
             const payload = errorToPayload(error);
+            if (chatRoute) {
+                if (!response.destroyed)
+                    sendJson(response, payload.reason === "validation" ? 400 : 409, { error: error instanceof SyntaxError ? "Invalid request." : payload.error });
+                return;
+            }
             sendJson(response, catalogRoute ? agentDefinitionErrorStatus(payload.reason) : approvalRoute ? 409 : 500, catalogRoute ? payload : { error: error instanceof Error ? error.message : String(error) });
         }
     };
@@ -247,7 +390,11 @@ export async function startControlServer(options) {
         for (const client of wss.clients)
             client.terminate();
         wss.close();
+        officeConsole.close();
+        dictation.close();
+        chat.close();
         await Promise.allSettled([...activeRequests]);
+        await offices.close();
         await controller.dispose();
         store.close();
     })();
@@ -256,6 +403,9 @@ export async function startControlServer(options) {
         server.once("error", rejectListen);
         server.listen(options.port, options.host, resolveListen);
     }).catch(async (error) => { await cleanup(); throw error; });
+    if (["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(server.address().address)) {
+        await officeConsole.start();
+    }
     let closeTask;
     return {
         server,
@@ -264,6 +414,7 @@ export async function startControlServer(options) {
         close: () => closeTask ??= (async () => {
             // Stop accepting work first; upgraded sockets otherwise keep close pending.
             closing = true;
+            dictation.close();
             for (const client of wss.clients)
                 client.terminate();
             await new Promise((resolveClose, rejectClose) => {
@@ -521,15 +672,22 @@ function sendSocket(client, payload) {
         client.send(JSON.stringify(payload));
     }
 }
-async function readJson(request) {
+async function readBody(request, maxBytes) {
     const chunks = [];
+    let bytes = 0;
     for await (const chunk of request) {
+        bytes += chunk.length;
+        if (bytes > maxBytes)
+            throw new ControllerError("Request too large.", "validation");
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-    if (chunks.length === 0) {
+    return Buffer.concat(chunks);
+}
+async function readJson(request, maxBytes = Infinity) {
+    const body = await readBody(request, maxBytes);
+    if (!body.length)
         return {};
-    }
-    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const parsed = JSON.parse(body.toString("utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
         ? parsed
         : {};

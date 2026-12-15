@@ -15,17 +15,21 @@ import type { AgentController } from "./core/controller.js";
 import type { SqliteStore } from "./storage/sqlite-store.js";
 import type { RequestId } from "@modelcontextprotocol/sdk/types.js";
 import { ControllerError, errorToPayload } from "./core/errors.js";
-import { currentCodexThreadId, withMcpCaller } from "./core/caller-context.js";
+import { currentCodexThreadId, currentMcpThreadId, withMcpCaller } from "./core/caller-context.js";
 import { AGENT_CONTROL_VERSION } from "./core/version.js";
 import { loadConsoleSnapshot } from "./console-tools.js";
 import { previewFlowCatalog } from "./core/flow-preview.js";
 import { readCodexSession } from "./adapters/codex-session.js";
 import { ConsoleSessions, type FlowConsoleSelection } from "./console-sessions.js";
 import { openBrowserConsole } from "./browser-console.js";
+import { dispatchOfficeConsoleCommand } from "./office-console-broker.js";
+import { officeDestinationSchema } from "./office-console-destinations.js";
 import { escapeInlineScript } from "./inline-script.js";
 import { handleTool } from "./tools/handlers.js";
 import { TOOL_DEFINITIONS } from "./tools/tool-definitions.js";
 import { AGENT_DEFINITION_TOOL_DEFINITIONS } from "./tools/agent-definition-tools.js";
+import { OFFICE_CONFIGURATION_TOOLS, handleOfficeConfigurationTool } from "./tools/office-configuration-tools.js";
+import { GroupService } from "./groups.js";
 import {
   AgentDefinitionService,
   agentDefinitionConfigureToolSchema,
@@ -37,7 +41,7 @@ import {
   managedAgentsForThread
 } from "./agent-definitions.js";
 import type { ConfigureAgentDefinitionInput, DeleteAgentDefinitionInput } from "./core/agent-definitions.js";
-import { resolveAdminKey } from "./core/identity.js";
+import { AGENT_CONTROL_TOKEN_ENV, resolveAdminKey } from "./core/identity.js";
 
 let consoleHtml: Promise<string> | undefined;
 
@@ -63,6 +67,7 @@ const MODEL_CONSOLE_META = {
 };
 const consoleSessions = new ConsoleSessions();
 const agentDefinitions = new AgentDefinitionService(controller);
+let offices: GroupService | undefined;
 const PANEL_ID_PROPERTY = { panel_id: { type: "string", description: "Panel identity returned when this console was opened." } };
 
 const FLOW_SELECTION_PROPERTIES = {
@@ -143,7 +148,7 @@ const APP_TOOL_DEFINITIONS = [
         ...PANEL_ID_PROPERTY,
         run_id: { type: "string" },
         flow_id: { type: "string" },
-        screen: { type: "string", enum: ["console", "subagents", "flows", "agents"] }
+        screen: { type: "string", enum: ["console", "subagents", "flows", "agents", "activity", "office"] }
       },
       required: ["panel_id"],
       additionalProperties: false
@@ -207,6 +212,26 @@ const CLOSE_CONSOLE_TOOL = {
   }
 } as const;
 
+const BROWSER_OFFICE_TOOLS = [{
+  name: "navigate_agent_control_office",
+  description: "Show the building, a department, an agent conversation or the company conversation workspace in the operator's open local Agent Control browser console. Use exact names or IDs. If several browser tabs or destinations match, the result tells you how to narrow the selection. Only an applied result confirms the browser displayed the view.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      view: { enum: ["building", "department", "agent_chat", "company_chat"], type: "string" },
+      company: { type: "string", description: "Exact company name or ID. Use the ID 'company' for General. Omit for the current workspace in building and company_chat." },
+      department: { type: "string", description: "Exact department name or ID, required for department." },
+      agent: { type: "string", description: "Exact agent conversation name, conversation ID or Agent Control agent ID, required for agent_chat." }
+    },
+    required: ["view"],
+    additionalProperties: false
+  }
+}, {
+  name: "reload_agent_control_console",
+  description: "Reload the operator's open local Agent Control browser console from the version currently served and restore its view where available. Does not rebuild, restart or open a console. Only an applied result confirms a new browser document restored the view.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false }
+}] as const;
+
 const server = new Server(
   {
     name: "agent_control",
@@ -222,7 +247,7 @@ const server = new Server(
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
-    ...TOOL_DEFINITIONS.map((tool) => ({
+    ...[...TOOL_DEFINITIONS, ...OFFICE_CONFIGURATION_TOOLS].map((tool) => ({
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
@@ -231,6 +256,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     OPEN_CONSOLE_TOOL,
     REUSE_CONSOLE_TOOL,
     CLOSE_CONSOLE_TOOL,
+    ...BROWSER_OFFICE_TOOLS,
     ...APP_TOOL_DEFINITIONS,
     ...APP_AGENT_DEFINITION_TOOL_DEFINITIONS
   ]
@@ -276,6 +302,27 @@ server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
   const tool = TOOL_DEFINITIONS.find((candidate) => candidate.name === request.params.name);
 
   try {
+    const name = request.params.name;
+    if (OFFICE_CONFIGURATION_TOOLS.some(tool => tool.name === name)) {
+      const result = await withMcpCaller(request.params._meta, () => {
+        requireLocalOperator("Office configuration");
+        offices ??= new GroupService(store, agentDefinitions);
+        return handleOfficeConfigurationTool(offices, name, request.params.arguments ?? {});
+      });
+      return jsonResult(result);
+    }
+    if (name === "navigate_agent_control_office" || name === "reload_agent_control_console") {
+      const result = await withMcpCaller(request.params._meta, async () => {
+        requireLocalOperator("Browser console commands");
+        const args = request.params.arguments ?? {};
+        if (name === "navigate_agent_control_office") {
+          return dispatchOfficeConsoleCommand({ action: "navigate", destination: officeDestinationSchema.parse(args) }, cancellation);
+        }
+        if (Object.keys(args).length) throw new ControllerError("Reload does not accept arguments.", "validation");
+        return dispatchOfficeConsoleCommand({ action: "reload" }, cancellation);
+      });
+      return jsonResult(result);
+    }
     const appResult = await withMcpCaller(request.params._meta, () => handleConsoleTool(request.params.name, request.params.arguments ?? {}));
     if (appResult) {
       return appResult;
@@ -304,6 +351,13 @@ server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
   activeCalls.add(call);
   return call;
 });
+
+function requireLocalOperator(operation: string) {
+  const threadId = currentMcpThreadId();
+  if (!threadId || process.env[AGENT_CONTROL_TOKEN_ENV]?.trim() || managedAgentsForThread(controller, threadId).length) {
+    throw new ControllerError(`${operation} requires a verified local operator thread.`, "auth_required");
+  }
+}
 
 function jsonResult(value: unknown, isError = false): {
   content: Array<{ type: "text"; text: string }>;
@@ -513,7 +567,7 @@ async function handleConsoleTool(
     const runId = stringField(input, "run_id");
     if (runId) controller.getDashboardSnapshot(runId, { threadId: session.threadId });
     const requestedScreen = stringField(input, "screen");
-    const screen = requestedScreen === "flows" || requestedScreen === "subagents" || requestedScreen === "agents"
+    const screen = requestedScreen === "flows" || requestedScreen === "subagents" || requestedScreen === "agents" || requestedScreen === "activity" || requestedScreen === "office"
       ? requestedScreen
       : "console";
     // The UI sends its current selection. An omitted flow means the catalog,
@@ -651,6 +705,7 @@ return {
     return shutdownTask ??= (async () => {
       shutdownCancellation.abort();
       await Promise.allSettled([...activeCalls]);
+      await offices?.close();
       // Let the SDK serialize cancelled-tool replies before closing its pipe.
       await new Promise<void>(resolve => setImmediate(resolve));
       await server.close();

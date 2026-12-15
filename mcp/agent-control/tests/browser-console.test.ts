@@ -48,6 +48,11 @@ describe("external global console", () => {
       expect(url.hash).toBe("#/console");
       const again = await client.callTool({ name: "agent_control_console_open_browser", arguments: { panel_id: panelId, screen: "subagents" } });
       expect(new URL((again.structuredContent as any).url).origin).toBe(url.origin);
+      const activity = await client.callTool({ name: "agent_control_console_open_browser", arguments: { panel_id: panelId, screen: "activity" } });
+      const activityUrl = new URL((activity.structuredContent as any).url);
+      expect(activityUrl.origin).toBe(url.origin);
+      expect(activityUrl.hash).toBe("#/activity");
+      expect(activityUrl.searchParams.has("run_id")).toBe(false);
       const catalog = await client.callTool({ name: "agent_control_console_open_browser", arguments: { panel_id: panelId, screen: "flows" } });
       const catalogUrl = new URL((catalog.structuredContent as any).url);
       expect(catalogUrl.hash).toBe("#/flows");
