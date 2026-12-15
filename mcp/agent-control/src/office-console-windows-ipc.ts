@@ -47,7 +47,7 @@ async function protectKeys(operation: "Protect" | "Unprotect", entries: Record<s
   const script = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
-$entries = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+$entries = ConvertFrom-Json -InputObject ([Console]::In.ReadLine())
 $result = @{}
 foreach ($entry in $entries.PSObject.Properties) {
   try {
@@ -61,21 +61,27 @@ foreach ($entry in $entries.PSObject.Properties) {
 }
 [Console]::Write((ConvertTo-Json -InputObject $result -Compress))
 `;
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded];
+  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script];
   return new Promise<Record<string, string>>((resolve, reject) => {
     const child = execFile(executable, args, {
       // Some MCP hosts launch with only SYSTEMROOT and the profile paths.
-      // The inbox modules are sufficient for this non-interactive command.
-      env: { ...process.env, windir: systemRoot, PSModulePath: join(shell, "Modules") },
-      cwd: systemRoot, windowsHide: true, signal, timeout: 7_500, maxBuffer: 128 * 1024,
+      env: { ...process.env, windir: systemRoot, PSModulePath: process.env.PSModulePath || join(shell, "Modules") },
+      cwd: systemRoot, windowsHide: true, signal, timeout: 20_000, maxBuffer: 128 * 1024,
     }, (error, stdout) => {
-      if (error) { reject(new Error("Windows DPAPI is unavailable.")); return; }
+      if (error) {
+        // Never log stdout, stderr or arguments, which may contain key material.
+        if (process.env.AGENT_CONTROL_DESKTOP_TRACE === "1") {
+          console.error("Office key protection failed", operation, error.killed ? "timeout" : error.code);
+        }
+        reject(new Error("Windows DPAPI is unavailable."));
+        return;
+      }
       try { resolve(JSON.parse(stdout)); }
       catch { reject(new Error("Windows DPAPI returned an invalid response.")); }
     });
     child.stdin?.on("error", () => { /* An early child exit is reported by execFile. */ });
-    child.stdin?.end(JSON.stringify(entries));
+    // A complete line delimits a request even when a host inherits a pipe handle.
+    child.stdin?.end(JSON.stringify(entries) + "\n");
   });
 }
 
