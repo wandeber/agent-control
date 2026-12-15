@@ -151,6 +151,7 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
       model:branch?.item.model || models.get(definitionId),
       goalActive:!offline && branch?.item.goalActive,
       voiceActive:!offline && branch?.item.voiceActive,
+      questionPending:!offline && branch?.item.questionPending,
       visiting:outgoing && isVisit(post) && d.members.some(m => m.definitionId === post.recipientId) ? post.recipientId : undefined,
       signal:post && {
         key:post.token,
@@ -171,12 +172,13 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
   const addHelpers = (parent:string, nodes:ActivityBranch[]) => {
     for (const { item, children } of nodes) {
       if (roots.has(item.id)) continue;
-      if (!item.voiceActive && !children.some(child => child.active) && !["working","queued","waiting"].includes(item.state) && now - item.updatedAt > 600_000) continue;
+      if (!item.voiceActive && !item.questionPending && !children.some(child => child.active) && !["working","queued","waiting"].includes(item.state) && now - item.updatedAt > 600_000) continue;
       const resting = ["completed","failed","stopped"].includes(item.state) && now - item.updatedAt > deskPauseMs;
       members.push({definitionId:"subagent/" + conversationKey(item), name:item.name, model:item.model, state:offline ? "unknown" : resting ? "idle" : item.state,
         conversationId:item.id,
         goalActive:!offline && item.goalActive,
         voiceActive:!offline && item.voiceActive,
+        questionPending:!offline && item.questionPending,
         session:{source:item.source,project:item.project,parent}, appearance:item.definitionId ? appearances?.[item.definitionId] : undefined,
         helper:{parent,open:() => openAgentChat(item)}});
       addHelpers(item.name,children);
@@ -187,16 +189,18 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
   for (const { item, children, active } of branches.values()) {
     if (item.location?.companyId !== data.company.id || item.location.departmentId !== d.id) continue;
     const age = now - item.updatedAt;
-    if (!active && !item.voiceActive && age > 10 * 60_000) continue;
+    if (!active && !item.voiceActive && !item.questionPending && age > 10 * 60_000) continue;
     const key = "guest/" + (item.agentId ?? item.id);
     visitors.set(key,item);
     members.push({definitionId:key, conversationId:item.id, name:item.name, model:item.model, state:offline ? "unknown" :
       !active && age > deskPauseMs ? "idle" : item.state, goalActive:!offline && item.goalActive,
-      voiceActive:!offline && item.voiceActive, session:{source:item.source,project:item.project}});
+      voiceActive:!offline && item.voiceActive, questionPending:!offline && item.questionPending,
+      session:{source:item.source,project:item.project}});
     addHelpers(item.name,children);
   }
   const signal = departmentSignal(members.map(m => m.state), recent?.status, offline);
-  if (onEnter) return <DepartmentWindow id={d.id} name={d.name} signal={signal} onEnter={onEnter}/>;
+  if (onEnter) return <DepartmentWindow id={d.id} name={d.name} signal={signal} onEnter={onEnter}
+    questionPending={members.some(member => member.questionPending)}/>;
   return <article className="office-room" inert={!!onEmpty} data-department={d.id} aria-label={d.name}>
     <MenuButton className="office-menu office-sign" panelClassName="office-popover" label={"Department · "+d.name} trigger={<>
       <strong>{d.name}</strong>

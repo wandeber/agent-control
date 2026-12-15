@@ -309,8 +309,18 @@ function SceneCharacter({ member, ...props }: Omit<ComponentProps<typeof AgentCh
   member: SceneMember;
 }) {
   const subagent = isSubagent(member);
-  return <AgentCharacter {...props} appearance={subagent ? undefined : member.appearance}
-    robotVariant={subagent ? "subagent" : undefined} goalActive={member.goalActive} voiceActive={member.voiceActive} />;
+  return <>
+    <AgentCharacter {...props} appearance={subagent ? undefined : member.appearance}
+      robotVariant={subagent ? "subagent" : undefined} goalActive={member.goalActive} voiceActive={member.voiceActive} />
+    {member.questionPending && <svg className={styles.question} viewBox="0 0 22 24" shapeRendering="crispEdges"
+      role="img" aria-label="Question pending">
+      <path fill="#342638" d="M4 0h14v2h2v2h2v12h-2v2h-2v2h-1v4h-3v-2h-2v-2H4v-2H2v-2H0V4h2V2h2z"/>
+      <path fill="#ee9845" d="M4 2h14v2h2v12h-2v2h-3v3l-3-3H4v-2H2V4h2z"/>
+      <path fill="#ffdf75" d="M4 2h14v2h2v10h-2v2H4v-2H2V4h2z"/>
+      <path fill="#fff2b0" d="M4 2h14v2H4zM2 4h2v3H2z"/>
+      <path fill="#432639" d="M8 4h6v1h1v4h-2v1h-1v2H9V9h2V8h1V6H9v2H7V5h1zM9 13h3v2H9z"/>
+    </svg>}
+  </>;
 }
 
 type SpotProps = {
@@ -326,7 +336,7 @@ function MemberSpot({ member, children, onSelect, traveling, visitor }: SpotProp
   const label = [
     member.name, member.lead && "team lead", member.model, session && sourceNames[session.source],
     session?.parent && "subagent of " + session.parent, stateLabel, member.goalActive && "Active goal",
-    member.voiceActive && "Live voice call", member.signal?.label, session?.project,
+    member.voiceActive && "Live voice call", member.questionPending && "Question pending", member.signal?.label, session?.project,
   ].filter(Boolean).join(", ");
   return (
     <div

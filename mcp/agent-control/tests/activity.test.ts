@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ActivityMonitor } from "../src/activity/monitor.js";
 import { piMessages } from "../src/activity/pi.js";
 import { PermissionRequests } from "../src/core/permission-requests.js";
+import { UserQuestions } from "../src/core/user-questions.js";
 import { startControlServer } from "../src/control-server.js";
 import Database from "../src/storage/database.js";
 import { SqliteStore } from "../src/storage/sqlite-store.js";
@@ -55,7 +56,44 @@ it("combines desktop, CLI and managed children by identity without reviving aban
       expect.objectContaining({ source: "pi", state: "working", parentId: "codex:desktop" })
     ]));
     expect(store.listAgents()).toHaveLength(2);
+    const questions = new UserQuestions(store, () => {});
+    const request = questions.ask(worker, { request_key: "style", title: "Style", questions: [{ id: "color", prompt: "Which color?" }] });
+    const child = async () => (await new ActivityMonitor(store).snapshot()).items.find(item => item.agentId === worker.agent_id);
+    expect(await child()).toMatchObject({ state: "waiting", questionPending: true });
+    questions.answer(request.question_id, { color: { option_ids: [], text: "Blue" } });
+    expect((await child())?.questionPending).toBeFalsy();
   } finally { index.close(); turns.close(); store.close(); }
+});
+
+it("keeps a working Codex thread flagged until all current questions are answered", async () => {
+  const index = new Database(join(home, "state_5.sqlite"));
+  const history = new Database(join(home, "thread_history_1.sqlite"));
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  try {
+    index.exec(`create table threads(id, source, cwd, rollout_path, updated_at, archived);
+      insert into threads values ('desktop','vscode','/repo','',unixepoch(),0)`);
+    history.exec(`create table thread_turns(thread_id, status, started_at, completed_at, rollout_ordinal);
+      insert into thread_turns values ('desktop','inProgress',unixepoch(),null,10);
+      create table thread_items(thread_id, item_type, item_id, item_json, rollout_ordinal);
+      insert into thread_items values ('desktop','agentMessage','old','{"delivery":"async","questions":[{}]}',5),
+        ('desktop','agentMessage','call-a','{"delivery":"async","questions":[{},{}]}',11)`);
+    const monitor = new ActivityMonitor(store);
+    const reply = (index: number) => {
+      const body = JSON.stringify([{ questionItemId: JSON.stringify(["request_user_input_async", "call-a", index]), answer: "private" }]);
+      const text = "<send_user_message_question_reply>\n" + body + "\n</send_user_message_question_reply>\n";
+      history.prepare("insert into thread_items values ('desktop','userMessage',?,?,?)")
+        .run("reply-" + index, JSON.stringify({ content: [{ type: "text", text }] }), 12 + index);
+    };
+    reply(0);
+    const partial = await monitor.snapshot();
+    expect(partial.items[0]).toMatchObject({ state: "working", questionPending: true });
+    expect(JSON.stringify(partial)).not.toContain("private");
+    reply(1);
+    const [answered] = (await monitor.snapshot()).items;
+    expect(answered.state).toBe("working");
+    expect(answered.questionPending).toBeFalsy();
+  } finally { index.close(); history.close(); store.close(); }
 });
 
 it("keeps a project selection distinct and stable when full history contains another folder with the same name", async () => {
@@ -138,6 +176,28 @@ it("pages through public Codex messages in order without revealing tools or dupl
   } finally { index.close(); history.close(); store.close(); }
 });
 
+it("distinguishes a CLI question from a subsequent wait for a tool", async () => {
+  const index = new Database(join(home, "state_5.sqlite"));
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  try {
+    mkdirSync(join(home, "sessions"));
+    const path = join(home, "sessions", "rollout.jsonl");
+    index.exec("create table threads(id, source, cwd, rollout_path, updated_at, archived)");
+    index.prepare("insert into threads values ('cli','exec','/repo',?,unixepoch(),0)").run(path);
+    writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id: "cli" } }) + "\n");
+    const append = (payload: object) => appendFileSync(path, JSON.stringify({ type: "response_item", payload }) + "\n");
+    const monitor = new ActivityMonitor(store);
+    append({ type: "function_call", name: "request_user_input", call_id: "one" });
+    expect((await monitor.snapshot()).items[0]).toMatchObject({ state: "waiting", questionPending: true });
+    append({ type: "function_call_output", call_id: "one" });
+    append({ type: "function_call", name: "wait", call_id: "two" });
+    const [item] = (await monitor.snapshot()).items;
+    expect(item.state).toBe("waiting");
+    expect(item.questionPending).toBeFalsy();
+  } finally { index.close(); store.close(); }
+});
+
 it("interleaves CLI rollout calls with public text and hides internal context", async () => {
   const index = new Database(join(home, "state_5.sqlite"));
   const store = new SqliteStore();
@@ -175,9 +235,10 @@ it("follows OpenChamber permissions, work and completion with a single managed s
   const db = new Database(join(home, "opencode.db"));
   const store = new SqliteStore();
   new PermissionRequests(store.db);
-  let active = true, permission = true;
+  let active = true, permission = true, form = true;
   const chamber = createServer((request, response) => {
     const data = request.url === "/api/session/active" ? active ? { ses_child: { type: "running" } } : {}
+      : request.url === "/api/session/ses_child/form" && form ? [{ id: "question" }]
       : request.url === "/api/session/ses_child/permission" && permission ? [{ id: "approval" }] : [];
     response.end(JSON.stringify({ data }));
   });
@@ -187,7 +248,7 @@ it("follows OpenChamber permissions, work and completion with a single managed s
     const runId = store.createRun({ title: "Launch" }).run_id;
     const worker = store.createAgent({ runId, backend: "opencode-server", title: "Review", backendHandle: { sessionId: "ses_root" } });
     const monitor = new ActivityMonitor(store);
-    expect((await monitor.snapshot()).items).toContainEqual(expect.objectContaining({ id: "openchamber:ses_child", state: "waiting" }));
+    expect((await monitor.snapshot()).items).toContainEqual(expect.objectContaining({ id: "openchamber:ses_child", state: "waiting", questionPending: true }));
     db.exec(`create table session_v2(id, parent_id, title, directory, time_updated, time_archived, model, time_idle, time_busy, time_suspended, idle_outcome, metadata);
       create table session_message(id, session_id, type, data, time_updated, seq);
       create table session_part(message_id, ordinal, type, data);
@@ -202,19 +263,47 @@ it("follows OpenChamber permissions, work and completion with a single managed s
     expect(first.sources.openchamber).toBe("connected");
     expect(first.items).toHaveLength(2);
     expect(first.items).toContainEqual(expect.objectContaining({ id: "openchamber:ses_root", agentId: worker.agent_id }));
-    expect(first.items).toContainEqual(expect.objectContaining({ parentId: "openchamber:ses_root", state: "waiting" }));
+    expect(first.items).toContainEqual(expect.objectContaining({ parentId: "openchamber:ses_root", state: "waiting", questionPending: true }));
     expect(monitor.messages("openchamber:ses_child").messages.map(row => row.text)).toEqual(["first", "second\nthird"]);
     const { messages } = monitor.messages("openchamber:ses_child", undefined, true);
     expect(messages.map(row => row.text)).toEqual(["first", "read", "second", "read", "third"]);
     expect(messages[1]?.metadata?.tool_activity).toMatchObject({ call_id: "inline", status: "completed",
       input: { path: "first.txt" }, output: [{ type: "text", text: "inline result" }] });
     expect(messages[3]?.metadata?.tool_activity).toMatchObject({ call_id: "stored", status: "failed", error: { message: "missing" } });
+    form = false;
+    const approval = (await monitor.snapshot()).items.find(row => row.parentId);
+    expect(approval?.state).toBe("waiting");
+    expect(approval?.questionPending).toBeFalsy();
     permission = false;
     expect((await monitor.snapshot()).items.find(row => row.parentId)?.state).toBe("working");
     active = false;
     db.exec("update session_v2 set idle_outcome='succeeded',time_idle=4 where id='ses_child'");
     expect((await monitor.snapshot()).items.find(row => row.parentId)?.state).toBe("completed");
   } finally { chamber.close(); db.close(); store.close(); }
+});
+
+it("matches a local OpenCode question to its project and session and clears it on rejection", async () => {
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  let pending = true;
+  const server = createServer((request, response) => {
+    const url = new URL(request.url!, "http://localhost");
+    const match = url.pathname === "/question" && url.searchParams.get("directory") === home;
+    response.end(JSON.stringify(match && pending ? [{ sessionID: "ses_a", questions: [{}] }] : []));
+  });
+  await new Promise<void>(resolve => server.listen(0, "localhost", resolve));
+  try {
+    const runId = store.createRun({ title: "Test" }).run_id;
+    for (const sessionId of ["ses_a", "ses_b"]) {
+      store.createAgent({ runId, backend: "opencode-server", title: sessionId, status: "running", repoDir: home,
+        backendHandle: { server: "http://localhost:" + (server.address() as AddressInfo).port, repoDir: home, sessionId } });
+    }
+    const monitor = new ActivityMonitor(store);
+    const flagged = async () => (await monitor.snapshot()).items.filter(item => item.questionPending).map(item => item.id);
+    expect(await flagged()).toEqual(["openchamber:ses_a"]);
+    pending = false;
+    expect(await flagged()).toEqual([]);
+  } finally { server.close(); store.close(); }
 });
 
 it("reads legacy OpenCode text and tools in part order", async () => {

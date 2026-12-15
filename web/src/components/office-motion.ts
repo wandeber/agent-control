@@ -13,6 +13,7 @@ export type SceneMember = {
   lead?: boolean;
   goalActive?: boolean;
   voiceActive?: boolean;
+  questionPending?: boolean;
   selectable?: boolean;
   model?: string;
   signal?: { key: string; kind: "talk" | "listen" | "send" | "receive" | "channel"; label: string; open: () => void };

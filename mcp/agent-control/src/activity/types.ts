@@ -13,6 +13,8 @@ export interface ActivityItem {
   state: ActivityState;
   goalActive?: boolean;
   voiceActive?: boolean;
+  /** Async questions can be outstanding while the agent continues working. */
+  questionPending?: boolean;
   updatedAt: number;
   runId?: string;
   agentId?: string;

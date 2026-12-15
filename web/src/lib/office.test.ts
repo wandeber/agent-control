@@ -42,6 +42,16 @@ it("keeps the light on while a teammate needs input", () => {
   expect(departmentSignal(["working", "waiting", "idle"])).toMatchObject({ working: 1, waiting: true });
 });
 
+it("marks only the project with a subagent question even when its activity signal ages out", () => {
+  const floor = commonOffice([
+    session,
+    { ...session, id: "child", parentId: session.id, project: "", state: "unknown", questionPending: true },
+    { ...session, id: "other", project: "Other", state: "waiting" },
+  ], 905_000);
+  expect(floor.present.find(member => member.item.id === "child")?.item.questionPending).toBe(true);
+  expect(floor.projects.filter(project => project.questionPending).map(project => project.name)).toEqual(["Game"]);
+});
+
 it("counts work that continues after the department assignment finishes", () => {
   expect(departmentSignal(["completed", "working"], "completed")).toMatchObject({ status: "working", working: 1 });
 });

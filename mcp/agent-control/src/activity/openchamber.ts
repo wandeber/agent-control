@@ -1,6 +1,7 @@
 import { defaultAgentName } from "../agent-names.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { AgentRecord } from "../core/types.js";
 import { isPublic, jsonRecord, label, localDb, orderedMessages, publicMessage, recentSignal, record, type Observation } from "./local.js";
 import { activityTool, mergeActivityTools } from "./tool-messages.js";
 import type Database from "../storage/database.js";
@@ -23,7 +24,43 @@ interface Session {
   runId?: string;
 }
 
-async function liveSessions(): Promise<Map<string, ActivityState>> {
+type LiveSession = Pick<Observation, "state" | "questionPending">;
+
+// OpenCode 1 lists requests per server and project. Only poll the loopback
+// endpoint that launched a live worker, never a URL inferred from chat data.
+export async function openCodeQuestionAgents(agents: AgentRecord[]) {
+  const projects = new Map<string, Map<string, string>>();
+  for (const agent of agents) {
+    if (agent.backend !== "opencode-server" || agent.unregistered_at ||
+        !["running", "waiting_for_input", "blocked"].includes(agent.status)) continue;
+    const { server, sessionId, repoDir } = agent.backend_handle ?? {};
+    if (typeof server !== "string" || typeof sessionId !== "string" || !sessionId ||
+        !agent.repo_dir || repoDir !== agent.repo_dir || !URL.canParse(server)) continue;
+    const url = new URL(server);
+    if (url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+        !url.port || url.username || url.password || url.pathname !== "/" || url.search || url.hash) continue;
+    url.pathname = "/question";
+    url.searchParams.set("directory", agent.repo_dir);
+    if (!projects.has(url.href)) projects.set(url.href, new Map());
+    projects.get(url.href)!.set(sessionId, agent.agent_id);
+  }
+  const pending = new Set<string>();
+  await Promise.all([...projects].map(async ([url, sessions]) => {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(1200), redirect: "error" });
+      if (!response.ok) return;
+      const requests = await response.json();
+      if (!Array.isArray(requests)) return;
+      for (const request of requests) {
+        const owner = sessions.get(request?.sessionID);
+        if (owner && Array.isArray(request.questions) && request.questions.length) pending.add(owner);
+      }
+    } catch { /* Missing server or unsupported API. */ }
+  }));
+  return pending;
+}
+
+async function liveSessions(): Promise<Map<string, LiveSession>> {
   const port = Number(process.env.AGENT_CONTROL_OPENCHAMBER_PORT ?? 57123);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("OpenChamber API disabled.");
   const signal = AbortSignal.timeout(1200);
@@ -34,11 +71,13 @@ async function liveSessions(): Promise<Map<string, ActivityState>> {
   };
   const data = await read("active");
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("No session activity map.");
-  const active = new Map<string, ActivityState>();
+  const active = new Map<string, LiveSession>();
   await Promise.all(Object.entries(data).map(async ([id, status]) => {
     if (!/^ses[a-zA-Z0-9_-]+$/.test(id) || status?.type !== "running") return;
-    const pending = await Promise.all(["form", "permission"].map(kind => read(`${id}/${kind}`).catch(() => null)));
-    active.set(id, pending.some(value => Array.isArray(value) && value.length) ? "waiting" : "working");
+    const [forms, permissions] = await Promise.all(["form", "permission"].map(kind => read(`${id}/${kind}`).catch(() => null)));
+    const questionPending = Array.isArray(forms) && forms.length > 0;
+    active.set(id, { state: questionPending || (Array.isArray(permissions) && permissions.length) ? "waiting" : "working",
+      questionPending: questionPending || undefined });
   }));
   return active;
 }
@@ -111,8 +150,8 @@ export async function openChamberActivity(now: number, since: number) {
   const live = await liveSessions().catch(() => null);
   const items = new Map<string, Observation>();
   // The API can announce a new session before OpenCode commits its first row.
-  for (const [id, state] of live ?? []) {
-    items.set(id, { id: `openchamber:${id}`, source: "openchamber", state, updatedAt: now,
+  for (const [id, status] of live ?? []) {
+    items.set(id, { id: `openchamber:${id}`, source: "openchamber", ...status, updatedAt: now,
       name: defaultAgentName(id) });
   }
   let deliveries: ActivityDelivery[] = [];
@@ -131,7 +170,7 @@ export async function openChamberActivity(now: number, since: number) {
 const opencodeGoalPrefix = "plugin:" +
   Array.from("opencode.goal", char => char.charCodeAt(0).toString(16).padStart(4, "0")).join("") + ":session:";
 
-function indexedSessions(path: string, live: Map<string, ActivityState> | null, now: number, since: number) {
+function indexedSessions(path: string, live: Map<string, LiveSession> | null, now: number, since: number) {
   const db = localDb(path);
   try {
     const v2 = !!db.prepare("select 1 from sqlite_master where type='table' and name='session_v2'").get();
@@ -162,7 +201,7 @@ function indexedSessions(path: string, live: Map<string, ActivityState> | null, 
         parentId: row.parent_id ? `openchamber:${row.parent_id}` : undefined,
         name: label(row.title) || defaultAgentName(row.id), model: label(row.model) || undefined,
         directory: row.directory, updatedAt: Math.max(row.time_updated, latest?.updated ?? 0, row.time_busy ?? 0, row.time_idle ?? 0),
-        state: live?.get(row.id) ?? persistedState(row, latest, now),
+        ...(live?.get(row.id) ?? { state: persistedState(row, latest, now) }),
         goalActive: (row.chamber_goal_active === 1 || row.opencode_goal_active === 1) || undefined,
         agentId: row.agentId ?? undefined, runId: row.runId ?? undefined,
         messages: (before, includeTools) => messages(path, row.id, v2, before, includeTools)

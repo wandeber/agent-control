@@ -53,17 +53,19 @@ export function commonOffice(items: ActivityItem[], now: number) {
       if (visit(child, item)) activeChild = true;
     }
     const age = now - item.updatedAt;
-    if (!activeChild && !item.voiceActive && !isCurrent(item.state) && age > 10 * 60_000) return false;
+    if (!activeChild && !item.voiceActive && !item.questionPending && !isCurrent(item.state) && age > 10 * 60_000) return false;
     const resting = age > deskPauseMs && ["completed", "stopped", "failed"].includes(item.state);
     present.push({ item, parent: parent?.name, state: resting ? "idle" : item.state });
     return true;
   }
   for (const root of activityTree(items, null, "")) visit(root);
-  const groups = new Map<string, OfficeProject & { states: (ActivityState | "idle")[] }>();
+  const groups = new Map<string, OfficeProject & { states: (ActivityState | "idle")[]; questionPending?: boolean }>();
   for (const { item, state } of present) {
     const id = activityProjectId(item);
     if (!groups.has(id)) groups.set(id, { id, name: item.project || "No project", states: [] });
-    groups.get(id)!.states.push(state);
+    const group = groups.get(id)!;
+    group.states.push(state);
+    if (item.questionPending) group.questionPending = true;
   }
   const projects = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   return { sessions, present, projects };

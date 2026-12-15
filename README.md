@@ -605,11 +605,21 @@ Use the magnifying glass to switch between the building and offices, or the
 pencil to start a chat. The menu at the top left opens the other Agent Control screens.
 
 Select **Building** or press **−** to see a window for each department.
-Warm light means that at least one member or subagent is working. A **?**
-indicates that someone needs input, even if a teammate is still working.
+Warm light means that at least one member or subagent is working. A gold **?**
+marks a pending question on the project or department window and above the
+character asking it. Work can continue while a question is open. Other waits
+and permission prompts use a pause symbol on the window.
 Select a window to enter that room. **Offices**, **+** and pinch gestures
 also switch views. Companies with seven or more departments first open
 on the building. The browser remembers the last view per company.
+
+The office follows structured Agent Control questions across harnesses,
+including Pi workers. It also recognizes pending OpenChamber forms, questions
+from active workers on their registered local OpenCode 1 server and Codex
+input requests. Async Codex questions require the local thread history
+to expose question IDs and matching replies in the active turn. Blocking
+requests use the recent session log. Standalone Pi sessions lack a reliable
+pending-question signal. The indicator never guesses from chat text.
 
 Use **Assign work** for one or more departments. Select a department sign
 for **Assign goal**, its team channel, members, history and editing.

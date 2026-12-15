@@ -5,7 +5,7 @@ import styles from "./office-exterior.module.css";
 
 export function LightKey() {
   return <div className="office-key">
-    <span><i/>Working</span><span><b>?</b>Waiting for input</span><span><i/>At rest</span>
+    <span><i/>Working</span><span><b>?</b>Question pending</span><span><i/>At rest</span>
   </div>;
 }
 
@@ -58,14 +58,14 @@ function NightWindow({ lit }: { lit: boolean }) {
   </svg>;
 }
 
-export function DepartmentWindow({ id, name, project, signal, onEnter }: {
-  id: string; name: string; project?: boolean; signal: DepartmentSignal; onEnter: (id: string) => void;
+export function DepartmentWindow({ id, name, project, signal, questionPending, onEnter }: {
+  id: string; name: string; project?: boolean; signal: DepartmentSignal; questionPending?: boolean; onEnter: (id: string) => void;
 }) {
   const { working, waiting, caption, status } = signal;
-  const alert = waiting ? "?" : status === "failed" ? "!" : status === "unknown" ? "×" : status === "queued" ? "…" : "";
-  const summary = name + " · " + caption;
+  const alert = questionPending ? "?" : waiting ? "Ⅱ" : status === "failed" ? "!" : status === "unknown" ? "×" : status === "queued" ? "…" : "";
+  const summary = name + " · " + caption + (questionPending ? " · Question pending" : "");
   return <button type="button" className={styles.bay} onClick={() => onEnter(id)}
-    data-department={id} data-light={working ? "on" : "off"} data-status={status}
+    data-department={id} data-light={working ? "on" : "off"} data-status={status} data-question={questionPending || undefined}
     aria-label={"Enter " + summary} title={summary}>
     <span className={styles.window}>
       <NightWindow lit={working > 0}/>

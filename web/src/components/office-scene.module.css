@@ -769,6 +769,20 @@ button.router:hover .routerSignal, :global(html[data-keyboard]) button.router:fo
 .signal[data-signal="send"] { animation: launchPaper .46s steps(6,end) both; }
 .signal svg { width:70%; height:86%; }
 .signal:hover { filter:brightness(1.08); }
+.question {
+  position:absolute;
+  z-index:1;
+  width:clamp(23px,calc(var(--character-size) * .38),40px);
+  top:5%;
+  right:68%;
+  transform:translateY(-65%);
+  filter:drop-shadow(0 2px #32273955);
+  pointer-events:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .question { animation: question-bob 1.6s steps(3,end) infinite alternate; }
+  @keyframes question-bob { to { transform:translateY(calc(-65% - 3px)); } }
+}
 .incomingReaction {
   position:absolute;
   z-index:calc(var(--office-overlay-depth) + 2);

@@ -232,6 +232,10 @@
 .bay[data-status="failed"] .flag { background:#ff9b88; }
 .bay[data-status="queued"] .flag { background:#cac2ff; }
 .bay[data-status="unknown"] .flag { background:#b9b8cb; box-shadow:0 0 0 2px #312436; }
+.bay[data-question] .flag {
+  background:#ffdf75;
+  box-shadow:0 -2px #37283a, 0 2px #37283a, -2px 0 #37283a, 2px 0 #37283a, 0 0 14px #ffd45dac;
+}
 .plaque {
   display:block;
   flex:none;

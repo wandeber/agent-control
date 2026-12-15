@@ -161,8 +161,9 @@ function tailState(home, thread, now, fallback) {
                 continue;
             if (item.type === "function_call_output" || item.type === "custom_tool_call_output")
                 resolved.add(item.call_id);
-            if (item.type === "function_call" && isWait(item.name, item.namespace) && !resolved.has(item.call_id))
-                return "waiting";
+            if (item.type === "function_call" && isWait(item.name, item.namespace) && !resolved.has(item.call_id)) {
+                return item.name === "request_user_input" ? "question" : "waiting";
+            }
         }
     }
     catch { /* A rotation can race an index read. */ }
@@ -170,12 +171,55 @@ function tailState(home, thread, now, fallback) {
 }
 function turnReader(db) {
     try {
-        return db?.prepare(`select status, started_at, completed_at from thread_turns
+        return db?.prepare(`select status, started_at, completed_at, rollout_ordinal from thread_turns
       where thread_id = ? order by rollout_ordinal desc limit 1`);
     }
     catch {
         return undefined;
     }
+}
+// An async tool output acknowledges delivery, not the user's decision. Match
+// question IDs within the current turn even when the rollout tail has moved on.
+function questionReader(db) {
+    if (!db)
+        return;
+    try {
+        const questions = db.prepare(`select item_id, json_array_length(item_json,'$.questions') as total
+      from thread_items where thread_id=? and rollout_ordinal>=? and item_type='agentMessage'
+      and json_extract(item_json,'$.delivery')='async' and json_array_length(item_json,'$.questions')>0`);
+        const open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>";
+        // Keep question text and answers in SQLite. An ordinary message cannot
+        // acknowledge a question, including when it quotes part of the envelope.
+        const replies = db.prepare(`with messages as (
+        select trim(json_extract(item_json,'$.content[0].text'),char(9,10,13,32)) as body
+        from thread_items where thread_id=? and rollout_ordinal>=? and item_type='userMessage'
+      ), envelopes as (
+        select substr(body,${open.length + 1},length(body)-${open.length + close.length}) as payload
+        from messages where body glob '${open}*${close}'
+      )
+      select json_extract(answer.value,'$.questionItemId') as id
+      from envelopes, json_each(case when json_valid(payload) then payload end) answer
+      where answer.type='object'`).pluck();
+        return (thread, start) => {
+            try {
+                const calls = questions.all(thread, start);
+                if (!calls.length)
+                    return false;
+                const answered = new Set(replies.all(thread, start));
+                for (const call of calls) {
+                    for (let index = 0; index < call.total; index++) {
+                        if (!answered.has(JSON.stringify(["request_user_input_async", call.item_id, index])))
+                            return true;
+                    }
+                }
+            }
+            catch { /* An incomplete projection is not a request for input. */ }
+            return false;
+        };
+    }
+    catch {
+        return undefined;
+    } // Older projections lack thread_items.
 }
 export function codexActivity(now, since, registered) {
     const home = codexHome();
@@ -193,6 +237,7 @@ export function codexActivity(now, since, registered) {
         }
         catch { /* Use the rollout if the index is rotating. */ }
         const lastTurn = turnReader(turns);
+        const pendingQuestion = questionReader(turns);
         const columns = new Set(db.pragma("table_info(threads)").map(row => row.name));
         const optional = ["name", "agent_path", "agent_nickname", "model", "originator", "attached_thread_parent_id"]
             .filter(field => columns.has(field)).map(field => `t.${field},`).join(" ");
@@ -218,10 +263,19 @@ export function codexActivity(now, since, registered) {
             const updatedAt = Math.max(thread.updated_at, turn?.completed_at ?? 0, turn?.started_at ?? 0) * 1000;
             let state = turn?.status === "completed" ? "completed" : turn?.status === "failed" ? "failed"
                 : turn?.status === "interrupted" ? "stopped" : "unknown";
+            let questionPending = turn?.status === "inProgress" && pendingQuestion?.(thread.id, turn.rollout_ordinal);
             if (turn?.status === "inProgress" || !turn) {
                 const signal = recentSignal(updatedAt, now);
-                if (signal === "working" || (!lastTurn && updatedAt >= now - 7 * 86400_000)) {
-                    state = tailState(home, thread, now, turn ? signal : "unknown");
+                if (turn || signal === "working" || (!lastTurn && updatedAt >= now - 7 * 86400_000)) {
+                    const tail = tailState(home, thread, now, turn ? signal : "unknown");
+                    if (tail === "question")
+                        questionPending = true;
+                    if (tail === "completed" || tail === "stopped")
+                        questionPending = false;
+                    if (tail === "question")
+                        state = "waiting";
+                    else if (!turn || signal === "working")
+                        state = tail;
                 }
             }
             const item = {
@@ -229,6 +283,7 @@ export function codexActivity(now, since, registered) {
                 name: label(thread.name) || label(thread.agent_path && basename(thread.agent_path).replaceAll("_", " "))
                     || label(thread.agent_nickname) || defaultAgentName(thread.id),
                 directory: thread.cwd, model: label(thread.model) || undefined, state, updatedAt,
+                questionPending: questionPending || undefined,
                 messages: (before, includeTools) => messages(history, home, thread, before, includeTools)
             };
             items.set(thread.id, item);

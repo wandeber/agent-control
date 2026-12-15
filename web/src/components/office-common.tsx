@@ -27,6 +27,7 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
     state: offline ? "unknown" : state, model: item.model,
     goalActive: !offline && item.goalActive,
     voiceActive: !offline && item.voiceActive,
+    questionPending: !offline && item.questionPending,
     session: { source: item.source, project: item.project, parent },
     appearance: item.definitionId ? appearances?.[item.definitionId] : undefined,
   })), [floor, project, offline, appearances]);
@@ -37,7 +38,8 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
   return <section className="office-building office-common">
     {outside ? <Facade name="Company" count={windows.length || 1} sign={usageSign}>
       {windows.length ? windows.map(group => <DepartmentWindow key={group.id} id={projectWindow(group)}
-        name={group.name} project onEnter={enter} signal={departmentSignal(group.states, undefined, offline)}/>)
+        name={group.name} project onEnter={enter} questionPending={!offline && group.questionPending}
+        signal={departmentSignal(group.states, undefined, offline)}/>)
         : <DepartmentWindow id="general" name="General" signal={signal} onEnter={enter}/>}
     </Facade> :
       <OfficeFloor sign={usageSign}>
@@ -46,7 +48,7 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
             <button type="button" onClick={showRoster} aria-label={title + " · Sessions and history"} title="Sessions and history">
               <strong className="truncate-start" title={title}>{title}</strong>
               <span data-active={signal.working > 0} data-waiting={signal.waiting} title={signal.caption}>
-                <i/>{signal.waiting && signal.working ? signal.working + " working · ?" : signal.waiting ? "Waiting" : signal.caption}
+                <i/>{signal.waiting && !signal.working ? "Waiting" : signal.caption}
               </span>
               <History size={16}/>
             </button>

@@ -5,7 +5,7 @@ import { agentRuntimePath } from "../core/paths.js";
 import { activeCodexVoiceThreads } from "../adapters/codex-voice-presence.js";
 import { codexActiveGoalItems, codexActivity } from "./codex.js";
 import { label, recentSignal, record } from "./local.js";
-import { openChamberActivity } from "./openchamber.js";
+import { openChamberActivity, openCodeQuestionAgents } from "./openchamber.js";
 import { piActivity, piMessages } from "./pi.js";
 import { DELIVERY_WINDOW_MS } from "./types.js";
 function controllerState(status, updated, now) {
@@ -59,7 +59,7 @@ export function managed(agent, now, openChamberId) {
     }
     return item;
 }
-function mergeManaged(store, agents, items, voice, now, since) {
+function mergeManaged(store, agents, items, voice, openCodeQuestions, now, since) {
     const byAgent = new Map();
     const activeGoals = store.db.prepare("select distinct agent_id from goals where status in ('active', 'continue')").all();
     // An assignment owns a run, not the reusable definition or project folder.
@@ -70,9 +70,13 @@ function mergeManaged(store, agents, items, voice, now, since) {
         .map(link => [link.target_agent_id, link.source_agent_id]));
     const requests = store.db.prepare("select run_id, thread_id from run_requesters").all();
     const requester = new Map(requests.map(row => [row.run_id, `codex:${row.thread_id}`]));
-    const pending = new Set(store.db.prepare(`select agent_id from user_questions where state='pending'
-    union select agent_id from permission_requests where state='pending' and lease_until>=?`).all(now)
-        .map(row => row.agent_id));
+    const questions = store.db.prepare(`select distinct q.agent_id from user_questions q
+    join agents a on a.agent_id=q.agent_id join runs r on r.run_id=q.run_id
+    where q.state='pending' and a.unregistered_at is null and a.status not in ('stopping','stopped')
+      and r.status not in ('stopping','stopped')`).pluck().all();
+    questions.push(...openCodeQuestions);
+    const permissions = store.db.prepare("select agent_id from permission_requests where state='pending' and lease_until>=?").pluck().all(now);
+    const pending = new Set([...questions, ...permissions]);
     // OpenCode records the launch ids before the controller receives the session id.
     // Never expose unverified metadata as a navigation target.
     const launches = new Map();
@@ -108,6 +112,7 @@ function mergeManaged(store, agents, items, voice, now, since) {
                 candidate.name = previous.name;
             candidate.parentId = previous.parentId;
             candidate.goalActive = previous.goalActive;
+            candidate.questionPending = previous.questionPending;
             candidate.messages ??= previous.messages;
             candidate.model ??= previous.model;
             candidate.directory ||= previous.directory;
@@ -115,6 +120,13 @@ function mergeManaged(store, agents, items, voice, now, since) {
         if (pending.has(agent.agent_id))
             candidate.state = "waiting";
         items.set(id, candidate);
+    }
+    // Several managed records can share one native thread. Mark its final
+    // representative even if the request belongs to an observer.
+    for (const agentId of questions) {
+        const item = items.get(byAgent.get(agentId) ?? "");
+        if (item)
+            item.questionPending = true;
     }
     for (const { agent_id } of activeGoals) {
         const item = items.get(byAgent.get(agent_id) ?? "");
@@ -136,7 +148,7 @@ function mergeManaged(store, agents, items, voice, now, since) {
     }
     const visible = new Set();
     for (const item of items.values()) {
-        if (item.updatedAt < since && !pending.has(item.agentId ?? "") && item.state !== "working" && !item.voiceActive)
+        if (item.updatedAt < since && !pending.has(item.agentId ?? "") && item.state !== "working" && !item.voiceActive && !item.questionPending)
             continue;
         let current = item;
         while (current && !visible.has(current.id)) {
@@ -222,6 +234,7 @@ export class ActivityMonitor {
                 return typeof id === "string" ? [id] : [];
             })]);
         const chamber = openChamberActivity(now, since).catch(() => null);
+        const openCodeQuestions = openCodeQuestionAgents(agents);
         try {
             const codex = codexActivity(now, since, attached);
             for (const item of codex.items)
@@ -243,7 +256,7 @@ export class ActivityMonitor {
             sources.openchamber = result.signal;
             deliveries.push(...result.deliveries);
         }
-        mergeManaged(this.store, agents, items, voice, now, since);
+        mergeManaged(this.store, agents, items, voice, await openCodeQuestions, now, since);
         for (const id of codexActiveGoalItems()) {
             const item = items.get(id);
             if (item)

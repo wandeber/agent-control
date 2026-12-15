@@ -7,7 +7,7 @@ import type { AgentRecord } from "../core/types.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import { codexActiveGoalItems, codexActivity } from "./codex.js";
 import { label, recentSignal, record, type Observation } from "./local.js";
-import { openChamberActivity } from "./openchamber.js";
+import { openChamberActivity, openCodeQuestionAgents } from "./openchamber.js";
 import { piActivity, piMessages } from "./pi.js";
 import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivitySnapshot, type ActivitySource, type ActivityState } from "./types.js";
 
@@ -57,7 +57,8 @@ export function managed(agent: AgentRecord, now: number, openChamberId?: string)
   return item;
 }
 
-function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<string, Observation>, voice: Set<string>, now: number, since: number) {
+function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<string, Observation>, voice: Set<string>,
+  openCodeQuestions: Set<string>, now: number, since: number) {
   const byAgent = new Map<string, string>();
   const activeGoals = store.db.prepare("select distinct agent_id from goals where status in ('active', 'continue')").all() as { agent_id: string }[];
   // An assignment owns a run, not the reusable definition or project folder.
@@ -68,9 +69,13 @@ function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<stri
     .map(link => [link.target_agent_id, link.source_agent_id]));
   const requests = store.db.prepare("select run_id, thread_id from run_requesters").all() as { run_id: string; thread_id: string }[];
   const requester = new Map(requests.map(row => [row.run_id, `codex:${row.thread_id}`]));
-  const pending = new Set((store.db.prepare(`select agent_id from user_questions where state='pending'
-    union select agent_id from permission_requests where state='pending' and lease_until>=?`).all(now) as { agent_id: string }[])
-    .map(row => row.agent_id));
+  const questions = store.db.prepare(`select distinct q.agent_id from user_questions q
+    join agents a on a.agent_id=q.agent_id join runs r on r.run_id=q.run_id
+    where q.state='pending' and a.unregistered_at is null and a.status not in ('stopping','stopped')
+      and r.status not in ('stopping','stopped')`).pluck().all() as string[];
+  questions.push(...openCodeQuestions);
+  const permissions = store.db.prepare("select agent_id from permission_requests where state='pending' and lease_until>=?").pluck().all(now) as string[];
+  const pending = new Set([...questions, ...permissions]);
   // OpenCode records the launch ids before the controller receives the session id.
   // Never expose unverified metadata as a navigation target.
   const launches = new Map<string, string>();
@@ -101,12 +106,19 @@ function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<stri
       if (agent.role === "orchestrator" || agent.backend === "codex-session") candidate.name = previous.name;
       candidate.parentId = previous.parentId;
       candidate.goalActive = previous.goalActive;
+      candidate.questionPending = previous.questionPending;
       candidate.messages ??= previous.messages;
       candidate.model ??= previous.model;
       candidate.directory ||= previous.directory;
     }
     if (pending.has(agent.agent_id)) candidate.state = "waiting";
     items.set(id, candidate);
+  }
+  // Several managed records can share one native thread. Mark its final
+  // representative even if the request belongs to an observer.
+  for (const agentId of questions) {
+    const item = items.get(byAgent.get(agentId) ?? "");
+    if (item) item.questionPending = true;
   }
   for (const { agent_id } of activeGoals) {
     const item = items.get(byAgent.get(agent_id) ?? "");
@@ -126,7 +138,7 @@ function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<stri
 
   const visible = new Set<string>();
   for (const item of items.values()) {
-    if (item.updatedAt < since && !pending.has(item.agentId ?? "") && item.state !== "working" && !item.voiceActive) continue;
+    if (item.updatedAt < since && !pending.has(item.agentId ?? "") && item.state !== "working" && !item.voiceActive && !item.questionPending) continue;
     let current: Observation | undefined = item;
     while (current && !visible.has(current.id)) {
       visible.add(current.id);
@@ -212,6 +224,7 @@ export class ActivityMonitor {
       return typeof id === "string" ? [id] : [];
     })]);
     const chamber = openChamberActivity(now, since).catch(() => null);
+    const openCodeQuestions = openCodeQuestionAgents(agents);
     try {
       const codex = codexActivity(now, since, attached);
       for (const item of codex.items) items.set(item.id, item);
@@ -228,7 +241,7 @@ export class ActivityMonitor {
       sources.openchamber = result.signal;
       deliveries.push(...result.deliveries);
     }
-    mergeManaged(this.store, agents, items, voice, now, since);
+    mergeManaged(this.store, agents, items, voice, await openCodeQuestions, now, since);
     for (const id of codexActiveGoalItems()) {
       const item = items.get(id);
       if (item) item.goalActive = true;
