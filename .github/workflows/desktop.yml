@@ -84,6 +84,8 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP 'Agent Control Test'
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$destination" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          node desktop/scripts/verify-bundle.mjs release "$destination"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node desktop/scripts/check-app.mjs "$destination"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item $installer.FullName "Agent-Control-$env:VERSION-Windows-x64-setup.exe"

@@ -10,8 +10,16 @@ const target = resolve(process.env.CARGO_TARGET_DIR || join(root, "target"));
 const windows = process.platform === "win32";
 const output = join(target, profile);
 const app = join(output, "bundle/macos/Agent Control.app");
-const node = windows ? join(output, "node.exe") : join(app, "Contents/MacOS/node");
-const service = join(windows ? output : join(app, "Contents/Resources"), "control/mcp/agent-control");
+// NSIS doesn't leave an unpacked installation in target/release. Check the
+// staged pair locally, then repeat against the actual installation in CI.
+const installation = process.argv[3];
+const node = windows
+  ? installation ? join(installation, "node.exe") : join(root, "staged/node-x86_64-pc-windows-msvc.exe")
+  : join(app, "Contents/MacOS/node");
+const resources = windows
+  ? installation ? join(installation, "control") : join(root, "staged/service")
+  : join(app, "Contents/Resources/control");
+const service = join(resources, "mcp/agent-control");
 const run = (binary, args) => execFileSync(binary, args, { stdio: "inherit", cwd: service });
 async function digest(file) {
   const hash = createHash("sha256");

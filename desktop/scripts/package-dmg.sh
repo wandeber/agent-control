@@ -8,6 +8,13 @@ app="desktop/src-tauri/target/release/bundle/macos/Agent Control.app"
 work=$(mktemp -d "${TMPDIR:-/tmp}/agent-control-dmg.XXXXXXXX")
 cleanup() {
   if [[ -d "$work/mount/Agent Control.app" ]]; then
+    # WebKit and the child service may still be releasing the volume.
+    for delay in 1 2 3 5; do
+      hdiutil detach "$work/mount" && break
+      sleep "$delay"
+    done
+  fi
+  if [[ -d "$work/mount/Agent Control.app" ]]; then
     hdiutil detach "$work/mount" || return 1
   fi
   rm -r "$work"
