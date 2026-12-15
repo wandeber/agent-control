@@ -24,7 +24,15 @@ mkdir "$work/volume" "$work/mount"
 ditto "$app" "$work/volume/Agent Control.app"
 ln -s /Applications "$work/volume/Applications"
 hdiutil create -volname "Agent Control" -srcfolder "$work/volume" -format UDZO "$image"
-hdiutil verify "$image"
+# DiskImages may briefly keep a new image locked after create returns.
+verify_image() {
+  for delay in 1 2 3 5; do
+    hdiutil verify "$image" && return 0
+    sleep "$delay"
+  done
+  hdiutil verify "$image"
+}
+verify_image
 hdiutil attach -nobrowse -readonly -mountpoint "$work/mount" "$image"
 codesign --verify --deep --strict "$work/mount/Agent Control.app"
 node desktop/scripts/check-app.mjs "$work/mount/Agent Control.app"
