@@ -29,7 +29,8 @@ await Promise.all(servers.map(server => new Promise(done => server.close(done)))
 // Keep test state, indexes and MCP registration separate from any developer session.
 const inherited = ["PATH", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)",
   "ProgramW6432", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "ALLUSERSPROFILE", "PUBLIC",
-  "COMPUTERNAME", "USERDOMAIN", "PROCESSOR_ARCHITECTURE", "TEMP", "TMP", "TMPDIR", "LANG", "USER", "USERNAME", "LOGNAME"];
+  "COMPUTERNAME", "USERDOMAIN", "PROCESSOR_ARCHITECTURE", "TEMP", "TMP", "TMPDIR", "LANG", "USER", "USERNAME", "LOGNAME",
+  "PSModulePath", "HOMEDRIVE", "HOMEPATH", "NUMBER_OF_PROCESSORS", "OS"];
 const env = {
   ...Object.fromEntries(inherited.filter(key => process.env[key]).map(key => [key, process.env[key]])),
   AGENT_CONTROL_DESKTOP_PORT: String(web), AGENT_CONTROL_DESKTOP_API_PORT: String(api), AGENT_CONTROL_DESKTOP_TRACE: "1",
@@ -37,12 +38,16 @@ const env = {
   HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "Local"), XDG_DATA_HOME: join(home, "data"),
   AGENT_CONTROL_HOME: home, AGENT_CONTROL_DB: join(home, "state.sqlite"), CODEX_HOME: join(home, ".codex"),
   AGENT_CONTROL_CODEX_CLI_BIN: join(home, "no-codex"), AGENT_CONTROL_PI_BIN: join(home, "no-pi"),
-  PI_CODING_AGENT_SESSION_DIR: join(home, "pi"), AGENT_CONTROL_OPENCODE_DB: join(home, "opencode.db"),
+  PI_CODING_AGENT_DIR: join(home, "agent"), PI_CODING_AGENT_SESSION_DIR: join(home, "pi"),
+  XDG_CONFIG_HOME: join(home, "config"), AGENT_CONTROL_OPENCODE_DB: join(home, "opencode.db"),
   AGENT_CONTROL_OPENCHAMBER_PORT: "0", CODEX_THREAD_ID: randomUUID()
 };
 if (windows) {
-  // Give WebView2 a real, isolated profile while retaining the machine-wide runtime.
-  await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(path => mkdir(path)));
+  // PowerShell and DPAPI need the Windows account's profile. Keep the console
+  // registry, WebView2 and all harness data in the test directories instead.
+  env.USERPROFILE = process.env.USERPROFILE;
+  env.APPDATA = process.env.APPDATA;
+  await mkdir(env.LOCALAPPDATA);
   env.WEBVIEW2_USER_DATA_FOLDER = join(home, "WebView2");
   // Surface loader and database errors directly, before launching the GUI subsystem.
   await execute(join(bin, "node.exe"), ["--input-type=module", "-e", `
@@ -51,10 +56,14 @@ if (windows) {
     const host = "localhost";
     const web = await startStaticWebServer({ host, port: 0, rootDir: "web-runtime" });
     const api = await startControlServer({ host, port: 0, desktop: true, uiOrigin: "http://localhost:" + web.address().port });
+    const { readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const files = readdirSync(join(process.env.LOCALAPPDATA, "AgentControl-OfficeIPC"));
+    if (!files.some(file => file.endsWith(".dpapi"))) throw new Error("Missing Windows IPC registration during startup.");
     web.close();
     await api.close();
   `], { env: { ...env, AGENT_CONTROL_DB: join(home, "probe.sqlite") }, cwd: join(resources, "control"), timeout: 30000 });
-  console.log("The installed Windows service started independently.");
+  console.log("The installed Windows service registered its private IPC endpoint.");
 }
 // A test instance must not restore windows from a previous macOS app session.
 const args = windows ? [] : ["-ApplePersistenceIgnoreState", "YES"];
