@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compileAgentConfiguration, loadAgentDefinitionInventory } from "../src/core/agent-definition-inventory.js";
 import { REQUIRED_AGENT_CONTROL_PLUGIN } from "../src/core/agent-definitions.js";
 import { AgentDefinitionService } from "../src/agent-definitions.js";
@@ -45,6 +45,9 @@ const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); fixture.calls = []; fixture.artworkRoot = ""; fixture.remotePlugin = false; fixture.appReadFails = false; fixture.pluginHooks = []; fixture.omitSurfaceMetadata = false; fixture.remoteSkills = false; fixture.remotePluginCount = 1; fixture.delayReads = false; fixture.inFlight = 0; fixture.maxInFlight = 0; });
 
 describe("configured-agent provider inventory", () => {
+  // The Codex fixtures must not launch Pi or discover models from the developer's account.
+  beforeEach(() => { vi.stubEnv("AGENT_CONTROL_PI_BIN", join(import.meta.dirname, "missing-pi")); });
+
   it("saves a named MCP definition with compatible inventory defaults", async () => {
     const root = mkdtempSync(join(tmpdir(), "agent-inventory-new-definition-")); roots.push(root);
     vi.stubEnv("CODEX_HOME", root);
@@ -52,7 +55,6 @@ describe("configured-agent provider inventory", () => {
     vi.stubEnv("AGENT_CONTROL_TOKEN", "");
     vi.stubEnv("AGENT_CONTROL_HOME", root);
     vi.stubEnv("AGENT_CONTROL_CODEX_CLI_BIN", process.execPath);
-    vi.stubEnv("AGENT_CONTROL_PI_BIN", join(root, "missing-pi"));
     fixture.provider = "openai";
     const catalog = new AgentDefinitionService({} as never);
     const { definition } = await catalog.configureFromTool({
@@ -96,7 +98,7 @@ describe("configured-agent provider inventory", () => {
 
   it("retains installed remote skills whose metadata paths appear only after thread startup", async () => {
     const root = mkdtempSync(join(tmpdir(), "agent-inventory-native-skills-")); roots.push(root);
-    vi.stubEnv("CODEX_HOME", root); vi.stubEnv("AGENT_CONTROL_PI_BIN", join(root, "missing-pi")); fixture.remotePlugin = true; fixture.remoteSkills = true;
+    vi.stubEnv("CODEX_HOME", root); fixture.remotePlugin = true; fixture.remoteSkills = true;
     const packageRoot = join(root, "plugins/cache/curated-remote/app-alias/1.0.0");
     mkdirSync(join(packageRoot, ".codex-plugin"), { recursive: true });
     writeFileSync(join(packageRoot, ".codex-plugin/plugin.json"), JSON.stringify({ name: "app-alias", version: "1.0.0", skills: "./skills" }));
@@ -117,7 +119,7 @@ describe("configured-agent provider inventory", () => {
 
   it("bounds independent remote plugin reads and refreshes skills after metadata discovery", async () => {
     const root = mkdtempSync(join(tmpdir(), "agent-inventory-parallel-")); roots.push(root);
-    vi.stubEnv("CODEX_HOME", root); vi.stubEnv("AGENT_CONTROL_PI_BIN", join(root, "missing-pi")); fixture.remotePlugin = true; fixture.remotePluginCount = 8; fixture.delayReads = true;
+    vi.stubEnv("CODEX_HOME", root); fixture.remotePlugin = true; fixture.remotePluginCount = 8; fixture.delayReads = true;
     await loadAgentDefinitionInventory(root, true, process.execPath);
     expect(fixture.maxInFlight).toBeGreaterThan(1); expect(fixture.maxInFlight).toBeLessThanOrEqual(4);
     const lastRead = fixture.calls.findLastIndex(call => call.method === "plugin/read");
