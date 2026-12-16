@@ -621,7 +621,7 @@ to expose question IDs and matching replies in the active turn. Blocking
 requests use the recent session log. Standalone Pi sessions lack a reliable
 pending-question signal. The indicator never guesses from chat text.
 
-The local **Full Console** inbox and the corresponding conversation show
+The **Building** and **Offices** inbox, **Full Console** and the corresponding conversation show
 pending Codex questions as read-only cards. Async requests use the current
 turn's question IDs, titles and available choices. Blocking requests use
 structured tool arguments in the current session log. If only a pending
@@ -1630,6 +1630,16 @@ agentctl canvas positions get --run RUN_ID
 agentctl canvas positions set --run RUN_ID --revision 0 --file positions.json
 ```
 
+### Personal inbox in the office
+
+**Inbox** opens on the game screen when something needs attention, across all projects, companies and departments. Collapse the panel to keep the count. Read, play or enlarge attachments, select an answer, type a comment or acknowledge a notice without leaving the scene. When a reply is saved, the item leaves the queue and the next request appears. The originating chat keeps its history. Confirmed OpenChamber and OpenCode forms with no verified text show a read-only notice. Their permission prompts stay separate.
+
+- `inbox_send` accepts a stable `request_key`, `title`, `text`, optional `options` and optional `review_files`. Use `notice: true` for an acknowledgment, or `wait: true` to wait for the user's answer. An indexed local Codex thread can send without creating a run. File access is rooted in the indexed working directory. Authenticated workers retain their existing project and run boundaries.
+- `inbox_list` shows pending requests and their short references to a personal local Codex operator thread. It returns file metadata only. Spawned threads and managed workers cannot read the global queue or answer on the user's behalf.
+- `inbox_reply` relays a user's explicit choice from another personal thread, including a voice conversation. Match the sender and subject or short reference first, then pass the exact full `question_id`. Supply `option_id`, `text` or both for a single question. Use the `answers` map for multiple questions or multiple selections. Identical replies are safe to retry. A conflicting reply cannot change the first one.
+
+The [Office skill](skills/agent-office/SKILL.md) includes sample requests and a local MCP helper for existing threads with an older tool list. An answer is available to the original `question_wait` or `question_get`. It never starts another turn.
+
 ### Questions from agents
 
 Every worker launch includes the user-question tool contract. An authenticated
@@ -1657,7 +1667,7 @@ the same `question_ask` request. For example, a worker can send
 }
 ```
 
-Open the robot's conversation or the Full Console question inbox to inspect
+Use the office inbox, the robot's conversation or Full Console to inspect
 the previews and submit a choice, a comment, or both. Past questions and
 reviews remain available in the agent conversation. The local web and desktop
 consoles load media from a console-origin-only endpoint. The embedded MCP

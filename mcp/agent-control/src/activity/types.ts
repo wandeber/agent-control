@@ -11,7 +11,7 @@ export interface NativeQuestion {
 export interface NativeQuestionGroup {
   activityId: string;
   agentId?: string;
-  source: "codex" | "codex-cli";
+  source: "codex" | "codex-cli" | "openchamber";
   name: string;
   project: string;
   questions: NativeQuestion[];

@@ -1,6 +1,8 @@
+import { questionTables } from "./storage/question-schema.js";
 /** Only called through the local console origin guard. WebKit probes media with byte ranges. */
 export function serveQuestionMedia(store, request, response, questionId, id) {
-    const match = store.db.prepare("select mime,length(body) as size from question_media where question_id=? and id=?")
+    const { media } = questionTables(questionId);
+    const match = store.db.prepare(`select mime,length(body) as size from ${media} where question_id=? and id=?`)
         .get(questionId, id);
     if (!match) {
         response.writeHead(404).end();
@@ -15,7 +17,7 @@ export function serveQuestionMedia(store, request, response, questionId, id) {
         response.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
         return;
     }
-    const data = store.db.prepare("select substr(body,?,?) from question_media where question_id=? and id=?")
+    const data = store.db.prepare(`select substr(body,?,?) from ${media} where question_id=? and id=?`)
         .pluck().get(start + 1, end - start + 1, questionId, id);
     if (!data) {
         response.writeHead(404).end();

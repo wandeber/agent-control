@@ -14,6 +14,7 @@ const catalog = "/api/control/agent-definitions";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const maxSpriteBytes = 2 * 1024 * 1024;
+const inboxTools = new Set(["inbox_send", "inbox_list", "inbox_reply", "question_get", "question_wait"]);
 const configurationTools = new Set([
   "office_company_list", "office_company_create", "office_department_configure",
   "agent_definition_list", "agent_definition_get", "agent_definition_inventory", "agent_definition_configure"
@@ -321,7 +322,9 @@ const state = id => request(`${office}/state`, { query: { id } });
 async function mcpCommand(name, args) {
   const threadId = process.env.CODEX_THREAD_ID?.trim();
   if (!threadId) throw new OfficeError("Run Office MCP commands from a local Codex operator thread.");
-  await checkCaller(name);
+  // A registered thread may send and recover its own items. The MCP checks
+  // ownership on each call. Keep operator-only commands behind both checks.
+  if (!["inbox_send", "question_get", "question_wait"].includes(name)) await checkCaller(name);
   prepareExistingBinding();
   const require = createRequire(new URL("package.json", runtime));
   const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
@@ -339,11 +342,12 @@ async function mcpCommand(name, args) {
   }
   const client = new Client({ name: "agent-office-helper", version: "1.0.0" });
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [fileURLToPath(new URL("dist/index.js", runtime))], env, stderr: "ignore"
+    command: process.execPath, args: [fileURLToPath(new URL("dist/index.js", runtime)), ...(inboxTools.has(name) ? ["--interactive-only"] : [])], env, stderr: "ignore"
   });
   try {
     await client.connect(transport);
-    const result = await client.callTool({ name, arguments: args, _meta: { threadId } });
+    const result = await client.callTool({ name, arguments: args, _meta: { threadId } }, undefined,
+      inboxTools.has(name) ? { timeout: 3_610_000 } : undefined);
     const output = result.content.find(item => item.type === "text");
     if (!output) throw new OfficeError("The Office MCP did not return a command receipt.");
     if (result.isError) process.exitCode = 1;
@@ -354,7 +358,7 @@ async function mcpCommand(name, args) {
 async function run({ name, positionals, values }) {
   const [first, second, third] = positionals;
   if (name === "mcp") {
-    if (!configurationTools.has(first)) throw new OfficeError("Choose an Office or configured-agent tool from the skill guide.");
+    if (!configurationTools.has(first) && !inboxTools.has(first)) throw new OfficeError("Choose an Office, inbox or configured-agent tool from the skill guide.");
     let args = {};
     if (values["input-file"] !== undefined) {
       const raw = readFile(values["input-file"], "MCP arguments", "utf8");

@@ -302,6 +302,7 @@ it("follows OpenChamber permissions, work and completion with a single managed s
     expect(first.items).toHaveLength(2);
     expect(first.items).toContainEqual(expect.objectContaining({ id: "openchamber:ses_root", agentId: worker.agent_id }));
     expect(first.items).toContainEqual(expect.objectContaining({ parentId: "openchamber:ses_root", state: "waiting", questionPending: true }));
+    expect(await monitor.nativeQuestions()).toMatchObject([{ activityId: "openchamber:ses_child", source: "openchamber", questions: [{}] }]);
     expect(monitor.messages("openchamber:ses_child").messages.map(row => row.text)).toEqual(["first", "second\nthird"]);
     const { messages } = monitor.messages("openchamber:ses_child", undefined, true);
     expect(messages.map(row => row.text)).toEqual(["first", "read", "second", "read", "third"]);
@@ -312,6 +313,7 @@ it("follows OpenChamber permissions, work and completion with a single managed s
     const approval = (await monitor.snapshot()).items.find(row => row.parentId);
     expect(approval?.state).toBe("waiting");
     expect(approval?.questionPending).toBeFalsy();
+    expect(await monitor.nativeQuestions()).toEqual([]);
     permission = false;
     expect((await monitor.snapshot()).items.find(row => row.parentId)?.state).toBe("working");
     active = false;
@@ -339,6 +341,7 @@ it("matches a local OpenCode question to its project and session and clears it o
     const monitor = new ActivityMonitor(store);
     const flagged = async () => (await monitor.snapshot()).items.filter(item => item.questionPending).map(item => item.id);
     expect(await flagged()).toEqual(["openchamber:ses_a"]);
+    expect(await monitor.nativeQuestions()).toMatchObject([{ activityId: "openchamber:ses_a", questions: [{}] }]);
     pending = false;
     expect(await flagged()).toEqual([]);
   } finally { server.close(); store.close(); }

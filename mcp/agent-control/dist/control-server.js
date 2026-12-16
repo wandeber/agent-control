@@ -223,6 +223,10 @@ export async function startControlServer(options) {
                 const media = url.pathname.match(/^\/api\/control\/questions\/([^/]+)\/media\/([^/]+)$/);
                 if (media)
                     serveQuestionMedia(store, request, response, media[1], media[2]);
+                else if (url.pathname === "/api/control/questions/inbox") {
+                    const native = await activity.nativeQuestions(undefined, 2500);
+                    sendJson(response, 200, { questions: controller.pendingConsoleQuestions(), native });
+                }
                 else if (url.pathname === "/api/control/questions/native") {
                     sendJson(response, 200, { questions: await activity.nativeQuestions(url.searchParams.get("activity_id") ?? undefined) });
                 }

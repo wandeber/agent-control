@@ -13,7 +13,7 @@ import { REQUIRED_AGENT_CONTROL_MCP } from "../core/agent-definitions.js";
 type Json = Record<string, any>;
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 const denied = (message: string) => new ControllerError(message, "permission_required");
-const controlTools = new Set(["backend_list", "question_ask", "question_get", "question_list", "question_wait", "flow_get", "flow_step_report", "flow_evidence", "flow_packages"]);
+const controlTools = new Set(["backend_list", "inbox_send", "question_ask", "question_get", "question_list", "question_wait", "flow_get", "flow_step_report", "flow_evidence", "flow_packages"]);
 const authority = new Set(["admin_key", "agent_token", "bridge_token", "requester_thread_id", "requesterThreadId", "threadId", "thread_id", "_meta"]);
 
 export interface PiWorkerPrincipal { agent_id: string; run_id: string; db_path: string; token: string; flow_instance_id?: string; step_instance_id?: string; }

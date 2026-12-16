@@ -10,7 +10,7 @@ import { ControllerError } from "../core/errors.js";
 import { REQUIRED_AGENT_CONTROL_MCP } from "../core/agent-definitions.js";
 const object = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 const denied = (message) => new ControllerError(message, "permission_required");
-const controlTools = new Set(["backend_list", "question_ask", "question_get", "question_list", "question_wait", "flow_get", "flow_step_report", "flow_evidence", "flow_packages"]);
+const controlTools = new Set(["backend_list", "inbox_send", "question_ask", "question_get", "question_list", "question_wait", "flow_get", "flow_step_report", "flow_evidence", "flow_packages"]);
 const authority = new Set(["admin_key", "agent_token", "bridge_token", "requester_thread_id", "requesterThreadId", "threadId", "thread_id", "_meta"]);
 /** This is an authorization boundary, independent of model-facing exposure. */
 export function authorizePiControlCall(principal, name, supplied) {

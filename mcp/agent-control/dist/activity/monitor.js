@@ -126,8 +126,11 @@ function mergeManaged(store, agents, items, voice, openCodeQuestions, now, since
     // representative even if the request belongs to an observer.
     for (const agentId of questions) {
         const item = items.get(byAgent.get(agentId) ?? "");
-        if (item)
-            item.questionPending = true;
+        if (!item)
+            continue;
+        item.questionPending = true;
+        if (openCodeQuestions.has(agentId))
+            item.nativeQuestions ??= [{}];
     }
     for (const { agent_id } of activeGoals) {
         const item = items.get(byAgent.get(agent_id) ?? "");
@@ -191,11 +194,12 @@ function activityProjects(items) {
     }
     return projects;
 }
-/** Browser-only observation. No adapter polling, attachment, status writes or session resumes. */
+/** Local observation. No adapter polling, attachment, status writes or session resumes. */
 export class ActivityMonitor {
     store;
     observed = new Map();
     inFlight = new Map();
+    recentSnapshot;
     constructor(store) {
         this.store = store;
     }
@@ -221,11 +225,14 @@ export class ActivityMonitor {
         const read = this.find(id)?.messages;
         return read?.(before, includeTools) ?? { messages: [] };
     }
-    async nativeQuestions(activityId) {
-        const snapshot = await this.snapshot();
+    async nativeQuestions(activityId, maxAgeMs = 0) {
+        // The global inbox and the office poll side by side. Reuse a recent office
+        // scan without delaying replies, which always come straight from SQLite.
+        const recent = this.recentSnapshot;
+        const snapshot = maxAgeMs && recent && Date.now() - recent.observedAt < maxAgeMs ? recent : await this.snapshot();
         const result = [];
         for (const { id, agentId, source, name, project, questionPending } of snapshot.items) {
-            if (!questionPending || (activityId && id !== activityId) || (source !== "codex" && source !== "codex-cli"))
+            if (!questionPending || (activityId && id !== activityId) || (source !== "codex" && source !== "codex-cli" && source !== "openchamber"))
                 continue;
             const questions = this.observed.get(false)?.get(id)?.nativeQuestions;
             if (questions?.length)
@@ -242,7 +249,8 @@ export class ActivityMonitor {
         const deliveries = [];
         const agents = this.store.listAgents();
         const voice = activeCodexVoiceThreads(this.store.db, now);
-        const attached = new Set([...voice, ...agents.flatMap(agent => {
+        const inbox = this.store.db.prepare("select distinct agent_id from inbox_questions where state='pending'").pluck().all();
+        const attached = new Set([...voice, ...inbox.map(id => id.slice("codex:".length)), ...agents.flatMap(agent => {
                 const id = agent.backend_handle?.thread_id;
                 return typeof id === "string" ? [id] : [];
             })]);
@@ -264,12 +272,22 @@ export class ActivityMonitor {
         catch { /* Managed Pi workers are still available through the controller. */ }
         const result = await chamber;
         if (result) {
-            for (const item of result.items)
+            for (const item of result.items) {
+                // Capture the native form signal before managed reviews are merged.
+                // A permission prompt or a managed question must not create another card.
+                if (item.questionPending)
+                    item.nativeQuestions = [{}];
                 items.set(item.id, item);
+            }
             sources.openchamber = result.signal;
             deliveries.push(...result.deliveries);
         }
         mergeManaged(this.store, agents, items, voice, await openCodeQuestions, now, since);
+        for (const id of inbox) {
+            const item = items.get(id);
+            if (item)
+                item.questionPending = true;
+        }
         for (const id of codexActiveGoalItems()) {
             const item = items.get(id);
             if (item)
@@ -291,6 +309,8 @@ export class ActivityMonitor {
         if (visibleDeliveries.length)
             snapshot.deliveries = visibleDeliveries.sort((a, b) => a.observedAt - b.observedAt);
         this.observed.set(all, items);
+        if (!all)
+            this.recentSnapshot = snapshot;
         return snapshot;
     }
 }

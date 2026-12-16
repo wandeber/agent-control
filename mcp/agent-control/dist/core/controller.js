@@ -1,3 +1,5 @@
+import { codexInboxThread } from "../activity/codex.js";
+import { ActivityMonitor } from "../activity/monitor.js";
 import { harnessForBackend } from "./harnesses.js";
 import { projectAgentTimeline } from "./agent-timeline.js";
 import { UserQuestions } from "./user-questions.js";
@@ -24,7 +26,7 @@ import { RunObservation, isPassiveObserver } from "./run-observation.js";
 import { parseActivity, activityText } from "./agent-activity.js";
 import { evaluateCondition, parseFlowConfig, resolveFlowAgentLifecycle, resolveArtifactPath, resolveInputArtifacts, resolveStepPromptSources, resolveStepEventAction, selectTransition, validateStepResult } from "./flow.js";
 import { getFlowFromCatalog, listFlowCatalog } from "./flow-catalog.js";
-import { generateActionToken, generateAgentToken, generateBridgeToken, hashToken, verifyAdminKey, resolveAdminKey } from "./identity.js";
+import { AGENT_CONTROL_TOKEN_ENV, generateActionToken, generateAgentToken, generateBridgeToken, hashToken, verifyAdminKey, resolveAdminKey } from "./identity.js";
 import { isBridgeGrantId, isOrchestratorActionId, newId, nowIso } from "./ids.js";
 import { agentRuntimePath, isInsideRunsRuntimeRoot, runRuntimeDir, runRuntimePath } from "./paths.js";
 import { AGENT_STATUSES, EVENT_TYPES } from "./types.js";
@@ -6564,17 +6566,82 @@ export class AgentController {
     }
     async askUserQuestion(input, signal) {
         const agent = this.requireQuestionOwner(input.agent_id, input.agent_token);
-        const question = this.userQuestions.ask(agent, { title: input.title, questions: input.questions, request_key: input.request_key, review_files: input.review_files });
+        const question = this.userQuestions.ask(agent, { title: input.title, questions: input.questions, request_key: input.request_key, review_files: input.review_files, notice: input.notice });
         if (input.wait !== false)
             return this.waitForUserQuestion(question.question_id, { agentToken: input.agent_token, timeoutMs: input.timeout_ms }, signal);
         return { question, wait_contract: { tool: "question_wait", arguments: { question_id: question.question_id, timeout_ms: 3_600_000 } } };
     }
+    // Passive observers and requester records may coexist across many runs.
+    // Never let an ambiguous worker binding fall through to a personal identity.
+    inboxWorkers(threadId) {
+        return this.store.listAgents().filter(agent => agentConversationThreadId(agent) === threadId &&
+            !(agent.work_generation === 0 && (isPassiveObserver(agent) ||
+                (agent.backend === "codex-thread" && agent.role === "orchestrator" && agent.backend_handle?.agent_control_role === "orchestrator"))));
+    }
+    requireInboxOperator() {
+        const id = currentMcpThreadId();
+        if (!id || process.env[AGENT_CONTROL_TOKEN_ENV]?.trim() || !codexInboxThread(id)?.personal || this.inboxWorkers(id).length) {
+            throw new ControllerError("The user's global inbox requires a verified personal Codex operator thread.", "auth_required");
+        }
+    }
+    async sendInbox(input, signal) {
+        const content = {
+            title: input.title, request_key: input.request_key, review_files: input.review_files,
+            notice: input.notice ? true : undefined,
+            questions: [{ id: "reply", prompt: input.text, options: input.notice ? [{ id: "seen", label: "Got it" }] : input.options }]
+        };
+        const id = currentMcpThreadId();
+        const token = input.agent_token ?? (process.env[AGENT_CONTROL_TOKEN_ENV]?.trim() || undefined);
+        const workers = !token && id ? this.inboxWorkers(id) : [];
+        if (workers.length > 1)
+            throw new ControllerError("Use question_ask with the specific registered agent_id for this thread.", "auth_required");
+        if (token || workers.length)
+            return this.askUserQuestion({
+                ...content, agent_id: workers[0]?.agent_id, agent_token: token, wait: input.wait ?? false, timeout_ms: input.timeout_ms
+            }, signal);
+        const thread = id && codexInboxThread(id);
+        if (!thread)
+            throw new ControllerError("Sending requires an indexed local Codex thread or an authenticated Agent Control worker.", "auth_required");
+        const question = this.userQuestions.askThread(thread, content);
+        if (input.wait)
+            return this.waitForUserQuestion(question.question_id, { timeoutMs: input.timeout_ms }, signal);
+        return { question, wait_contract: { tool: "question_wait", arguments: { question_id: question.question_id, timeout_ms: 3_600_000 } } };
+    }
+    async listInbox() {
+        this.requireInboxOperator();
+        const native = await new ActivityMonitor(this.store).nativeQuestions();
+        // Only expose pending items to the operator. File bytes stay in the local UI.
+        const questions = this.pendingConsoleQuestions().map(({ question_id, agent_title, run_title, title, created_at, notice, questions, attachments }) => ({
+            question_id, reference: question_id.split("_")[1].slice(0, 6).toUpperCase(), agent_title, run_title, title, created_at, notice, questions, attachments
+        }));
+        return { questions, native: native.map(group => ({ ...group, read_only: true })) };
+    }
+    replyInbox(input) {
+        this.requireInboxOperator();
+        const request = this.userQuestions.get(input.question_id);
+        if (!input.answers && request.questions.length !== 1)
+            throw new ControllerError("Use answers with an entry for each question.", "validation");
+        const answers = input.answers ?? { [request.questions[0].id]: { option_ids: input.option_id ? [input.option_id] : [], text: input.text ?? "" } };
+        const { question_id, state, answered_at } = this.userQuestions.answer(request.question_id, answers);
+        return { question_id, state, answered_at };
+    }
+    pendingConsoleQuestions() {
+        return this.userQuestions.pending();
+    }
     listConsoleQuestions(agentId) {
+        if (agentId.startsWith("codex:"))
+            return this.userQuestions.threadHistory(agentId);
         const agent = this.getAgent(agentId);
         return this.userQuestions.list([agent.run_id]).filter(item => item.agent_id === agentId);
     }
     getUserQuestion(questionId, auth = {}) {
         const question = this.userQuestions.get(questionId);
+        if (questionId.startsWith("inbox_")) {
+            const id = currentMcpThreadId();
+            if (!id || auth.agentToken || auth.adminKey || question.agent_id !== `codex:${id}`)
+                throw new ControllerError("Only the sending thread can recover this inbox request.", "auth_required");
+            return question;
+        }
         if (auth.adminKey !== undefined) {
             this.authorizeRunOperator(question.run_id, auth);
             return question;
@@ -6604,8 +6671,10 @@ export class AgentController {
         return { questions: this.userQuestions.list([runId]) };
     }
     async waitForUserQuestion(questionId, input = {}, signal) {
-        const question = this.userQuestions.get(questionId);
-        this.requireQuestionOwner(question.agent_id, input.agentToken);
+        if (questionId.startsWith("inbox_"))
+            this.getUserQuestion(questionId, input);
+        else
+            this.requireQuestionOwner(this.userQuestions.get(questionId).agent_id, input.agentToken);
         return this.userQuestions.wait(questionId, input.timeoutMs, AbortSignal.any([this.backgroundAbort.signal, ...(signal ? [signal] : [])]));
     }
     answerOperatorQuestion(questionId, answers, auth = {}) {

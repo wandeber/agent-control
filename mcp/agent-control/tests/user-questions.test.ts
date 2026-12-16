@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import Database from "../src/storage/database.js";
 import { SqliteStore } from "../src/storage/sqlite-store.js";
 import { AgentController } from "../src/core/controller.js";
 import { CodexThreadAdapter } from "../src/adapters/codex-thread-adapter.js";
@@ -28,6 +29,62 @@ function worker(title = "Design", run = controller.createRun({ title, ...auth })
     questions: [{ id: "style", prompt: "Which visual direction?", options: [{ id: "light", label: "Light" }, { id: "dark", label: "Dark" }] }] } };
 }
 const answers = { style: { option_ids: ["light"], text: "Keep the typography calm." } };
+
+describe("personal inbox", () => {
+  beforeEach(() => {
+    vi.stubEnv("CODEX_HOME", root);
+    vi.stubEnv("AGENT_CONTROL_OPENCODE_DB", join(root, "missing.db"));
+    vi.stubEnv("AGENT_CONTROL_OPENCHAMBER_PORT", "0");
+    vi.stubEnv("PI_CODING_AGENT_SESSION_DIR", root);
+    const db = new Database(join(root, "state_5.sqlite"));
+    db.exec("create table threads(id, name, cwd, source, archived, rollout_path, updated_at, attached_thread_parent_id)");
+    const add = db.prepare("insert into threads values (?,?,?,'vscode',0,'',unixepoch(),?)");
+    add.run("design", "Ada", root, null);
+    add.run("voice", "Jarvis", root, null);
+    add.run("child", "Intern", root, "design");
+    db.close();
+  });
+  const input = { request_key: "cover", title: "Illustration", text: "Which version?", options: [{ id: "blue", label: "Blue" }] };
+  const voice = { threadId: "voice" };
+  const sender = { threadId: "design" };
+
+  it("routes an operator answer to the waiting independent thread and advances to an unrelated worker", async () => {
+    writeFileSync(join(root, "cover.gif"), "GIF89a");
+    const request = { ...input, review_files: ["cover.gif"], wait: true, timeout_ms: 5000 };
+    const waiting = withMcpCaller(sender, () => controller.sendInbox(request));
+    const retry = await withMcpCaller(sender, () => controller.sendInbox({ ...request, wait: false }));
+    const second = (await controller.askUserQuestion(worker("Audio").input)).question;
+    const { questions } = await withMcpCaller(voice, () => controller.listInbox());
+    const question_id = retry.question.question_id;
+    expect(questions).toMatchObject([
+      { agent_title: "Ada", question_id, attachments: [{ name: "cover.gif", mime: "image/gif" }] },
+      { agent_title: "Audio", question_id: second.question_id }
+    ]);
+    const reply = { question_id, option_id: "blue", text: "Adjust the lighting." };
+    withMcpCaller(voice, () => controller.replyInbox(reply));
+    expect(await waiting).toMatchObject({ outcome: "answered", question: { question_id, answers: { reply: { option_ids: ["blue"], text: reply.text } } } });
+    expect(controller.pendingConsoleQuestions()).toEqual([second]);
+    expect(() => withMcpCaller(voice, () => controller.replyInbox({ question_id, text: "Changed" }))).toThrow("no longer pending");
+    withMcpCaller(voice, () => controller.replyInbox({ question_id: second.question_id, answers }));
+    expect(controller.pendingConsoleQuestions()).toEqual([]);
+  });
+
+  it("keeps the operator inbox and other threads' answers out of worker requests", async () => {
+    const child = { threadId: "child" };
+    const notice = await withMcpCaller(child, () => controller.sendInbox({ ...input, options: undefined, notice: true }));
+    const question_id = notice.question.question_id;
+    const w = worker();
+    store.updateAgent(w.agent.agent_id, { backendHandle: { thread_id: sender.threadId } });
+    for (const caller of [undefined, child, sender]) {
+      await expect(withMcpCaller(caller, () => controller.listInbox())).rejects.toThrow("operator");
+      expect(() => withMcpCaller(caller, () => controller.replyInbox({ question_id, option_id: "seen" }))).toThrow("operator");
+    }
+    await expect(withMcpCaller(undefined, () => controller.sendInbox(input))).rejects.toThrow("indexed");
+    expect(() => withMcpCaller(sender, () => controller.getUserQuestion(question_id))).toThrow("sending thread");
+    withMcpCaller(voice, () => controller.replyInbox({ question_id, option_id: "seen" }));
+    expect(withMcpCaller(child, () => controller.getUserQuestion(question_id)).answers?.reply.option_ids).toEqual(["seen"]);
+  });
+});
 
 describe("durable user questions", () => {
   it("pins the originating phase and attempt across reused agents and retries", async () => {

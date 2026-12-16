@@ -1,3 +1,4 @@
+import { questionTables } from "../storage/question-schema.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
@@ -62,7 +63,7 @@ export function attachReviews(store, question, directory, files) {
     if (!directory || !isAbsolute(directory))
         throw new ControllerError("File review requires a registered project directory.", "tool_error");
     let remaining = maximum;
-    const save = store.db.prepare("insert into question_media (question_id,id,source,mime,body) values (?,?,?,?,?)");
+    const save = store.db.prepare(`insert into ${questionTables(question).media} (question_id,id,source,mime,body) values (?,?,?,?,?)`);
     return files.map(source => {
         const invalid = new ControllerError("Attach a supported media file inside the agent project using a relative path, without symlinks or hidden files.", "tool_error");
         const parts = source.split(/[\\/]/);

@@ -15,7 +15,7 @@ if (shared) {
   closeTransport = service.close;
 } else {
   // Explicit CLI/debug compatibility; the installed plugin uses shared HTTP.
-  const { controller, store } = createController();
+  const { controller, store } = createController(undefined, { interactiveOnly: process.argv.includes("--interactive-only") });
   const session = createMcpSession(controller, store);
   closeTransport = async () => { await session.close(); await controller.dispose(); store.close(); };
   session.server.onclose = () => { void shutdown(); };

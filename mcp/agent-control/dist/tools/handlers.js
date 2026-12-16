@@ -26,6 +26,9 @@ export async function handleTool(controller, name, input, signal) {
                 adminKey: maybeString(input.admin_key) ?? resolveAdminKey()
             })
         });
+        case "inbox_send": return controller.sendInbox(input, signal);
+        case "inbox_list": return controller.listInbox();
+        case "inbox_reply": return controller.replyInbox(input);
         case "question_ask": return controller.askUserQuestion(input, signal);
         case "question_get": return controller.getUserQuestion(String(input.question_id), { agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });
         case "question_list": return controller.listUserQuestions(String(input.run_id), { agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });

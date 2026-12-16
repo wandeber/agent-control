@@ -44,6 +44,8 @@ it("binds question/run/flow/step scope and rejects model-supplied authority", ()
   expect(() => authorizePiControlCall(principal, "worker_launch", {})).toThrow(/not available/);
   expect(() => authorizePiControlCall(principal, "permission_decide", {})).toThrow(/not available/);
   expect(() => authorizePiControlCall(principal, "question_answer", {})).toThrow(/not available/);
+  expect(authorizePiControlCall(principal, "inbox_send", { text: "Which cut?" })).toMatchObject({ agent_token: principal.token });
+  for (const name of ["inbox_list", "inbox_reply"]) expect(() => authorizePiControlCall(principal, name, {})).toThrow(/not available/);
 });
 it.each(["validation_run", "snapshot_artifact", "prepare_plan"])("blocks flow_evidence.%s outside the Pi process sandbox", operation => {
   expect(() => authorizePiControlCall(principal, "flow_evidence", { flow_instance_id: "own-flow", request: { operation, path: "secret" } })).toThrow(/outside its process sandbox/);

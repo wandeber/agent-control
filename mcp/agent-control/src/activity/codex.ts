@@ -264,6 +264,47 @@ function questionReader(db?: Database.Database) {
   } catch { return undefined; } // Older projections lack thread_items.
 }
 
+function indexedThreads(db: Database.Database, id?: string) {
+  const columns = new Set((db.pragma("table_info(threads)") as { name: string }[]).map(row => row.name));
+  const optional = ["name", "agent_path", "agent_nickname", "model", "originator", "attached_thread_parent_id"]
+    .filter(field => columns.has(field)).map(field => `t.${field},`).join(" ");
+  const edges = db.prepare("select 1 from sqlite_master where type='table' and name='thread_spawn_edges'").get();
+  return db.prepare(`select t.id, t.source, t.cwd, t.rollout_path, t.updated_at, ${optional}
+    ${edges ? "e.parent_thread_id" : "null"} as parent from threads t
+    ${edges ? "left join thread_spawn_edges e on e.child_thread_id=t.id" : ""}
+    where t.archived=0${id ? " and t.id=?" : ""}`).all(...(id ? [id] : [])) as Thread[];
+}
+
+function threadParent(thread: Thread) {
+  let parent = thread.parent ?? thread.attached_thread_parent_id;
+  if (!parent && thread.source.startsWith("{")) {
+    try { parent = JSON.parse(thread.source).subagent?.thread_spawn?.parent_thread_id; } catch { /* Unknown source. */ }
+  }
+  return parent;
+}
+
+function threadName(thread: Thread) {
+  return label(thread.name) || label(thread.agent_path && basename(thread.agent_path).replaceAll("_", " "))
+    || label(thread.agent_nickname) || defaultAgentName(thread.id);
+}
+
+/** Resolve the host-supplied id from the local index, without opening a transcript. */
+export function codexInboxThread(id: string) {
+  const home = codexHome();
+  let db: Database.Database | undefined;
+  try {
+    const file = newest(home, "state");
+    if (!file) return;
+    db = localDb(join(home, file));
+    const thread = indexedThreads(db, id)[0];
+    if (!thread) return;
+    return {
+      id, name: threadName(thread), directory: thread.cwd || null, project: basename(thread.cwd || "") || "Codex",
+      personal: !threadParent(thread) && ["vscode", "cli"].includes(thread.source) && thread.originator !== "agent-control"
+    };
+  } catch { return; } finally { db?.close(); }
+}
+
 export function codexActivity(now: number, since: number, registered: Set<string>) {
   const home = codexHome();
   const file = newest(home, "state");
@@ -276,23 +317,13 @@ export function codexActivity(now: number, since: number, registered: Set<string
     try { if (history) turns = localDb(history); } catch { /* Use the rollout if the index is rotating. */ }
     const lastTurn = turnReader(turns);
     const pendingQuestion = questionReader(turns);
-    const columns = new Set((db.pragma("table_info(threads)") as { name: string }[]).map(row => row.name));
-    const optional = ["name", "agent_path", "agent_nickname", "model", "originator", "attached_thread_parent_id"]
-      .filter(field => columns.has(field)).map(field => `t.${field},`).join(" ");
-    const edges = db.prepare("select 1 from sqlite_master where type='table' and name='thread_spawn_edges'").get();
-    const rows = db.prepare(`select t.id, t.source, t.cwd, t.rollout_path, t.updated_at, ${optional}
-      ${edges ? "e.parent_thread_id" : "null"} as parent from threads t
-      ${edges ? "left join thread_spawn_edges e on e.child_thread_id=t.id" : ""}
-      where t.archived=0`).all() as Thread[];
+    const rows = indexedThreads(db);
     const threads = new Map(rows.map(row => [row.id, row]));
     const items = new Map<string, Observation>();
     function visit(thread: Thread): Observation {
       const existing = items.get(thread.id);
       if (existing) return existing;
-      let parent = thread.parent ?? thread.attached_thread_parent_id;
-      if (!parent && thread.source.startsWith("{")) {
-        try { parent = JSON.parse(thread.source).subagent?.thread_spawn?.parent_thread_id; } catch { /* Unknown source. */ }
-      }
+      const parent = threadParent(thread);
       const turn = lastTurn?.get(thread.id) as Turn | undefined;
       const updatedAt = Math.max(thread.updated_at, turn?.completed_at ?? 0, turn?.started_at ?? 0) * 1000;
       let state: ActivityState = turn?.status === "completed" ? "completed" : turn?.status === "failed" ? "failed"
@@ -314,8 +345,7 @@ export function codexActivity(now: number, since: number, registered: Set<string
       }
       const item: Observation = {
         id: `codex:${thread.id}`, source: isCliSession(thread) ? "codex-cli" : "codex",
-        name: label(thread.name) || label(thread.agent_path && basename(thread.agent_path).replaceAll("_", " "))
-          || label(thread.agent_nickname) || defaultAgentName(thread.id),
+        name: threadName(thread),
         directory: thread.cwd, model: label(thread.model) || undefined, state, updatedAt,
         questionPending: nativeQuestions?.length ? true : undefined, nativeQuestions,
         messages: (before, includeTools) => messages(history, home, thread, nativeQuestions.length ? pending : [], before, includeTools)

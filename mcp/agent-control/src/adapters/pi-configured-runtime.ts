@@ -117,7 +117,7 @@ export async function preparePiConfiguredRuntime(input: { dir: string; snapshot_
         if (root.enabled === false || pluginServer.enabled === false || (appId && app.enabled === false)) policy.enabled = false;
         // Link/account policy cannot be reconstructed without the actual link
         // chosen by a raw call. Reject it instead of widening its permissions.
-        if (control && !["backend_list", "question_ask", "question_get", "question_list", "question_wait", "flow_get", "flow_step_report", "flow_evidence", "flow_packages"].includes(originalName)) continue;
+        if (control && !["backend_list", "inbox_send", "question_ask", "question_get", "question_list", "question_wait", "flow_get", "flow_step_report", "flow_evidence", "flow_packages"].includes(originalName)) continue;
         const publicDefinition = { ...definition, inputSchema: control ? withoutAuthority(object(definition.inputSchema)) : definition.inputSchema };
         tools.push({ name: brokerToolName(server.name, originalName), original_name: originalName, server: server.name, definition: publicDefinition, config: policy, control, ...(appId ? { app_id: appId } : {}) });
       }
