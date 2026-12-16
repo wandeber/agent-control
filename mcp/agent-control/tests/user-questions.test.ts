@@ -78,6 +78,9 @@ describe("personal inbox", () => {
     for (const caller of [undefined, child, sender]) {
       await expect(withMcpCaller(caller, () => controller.listInbox())).rejects.toThrow("operator");
       expect(() => withMcpCaller(caller, () => controller.replyInbox({ question_id, option_id: "seen" }))).toThrow("operator");
+      for (const name of ["inbox_view", "inbox_select", "inbox_play", "inbox_native_record", "inbox_native_deliveries", "inbox_native_confirm"]) {
+        await expect(withMcpCaller(caller, () => handleTool(controller, name, {}))).rejects.toThrow("operator");
+      }
     }
     await expect(withMcpCaller(undefined, () => controller.sendInbox(input))).rejects.toThrow("indexed");
     expect(() => withMcpCaller(sender, () => controller.getUserQuestion(question_id))).toThrow("sending thread");

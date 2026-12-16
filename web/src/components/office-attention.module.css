@@ -148,6 +148,30 @@
   cursor: pointer;
 }
 
+.panel :global(.question-options) b {
+  display: inline-block;
+  margin-inline-end: 8px;
+  font: 650 12px ui-monospace, monospace;
+  color: var(--muted);
+}
+
+.panel :global(.native-question) li[data-marked] {
+  background: #254142;
+  box-shadow: inset 0 0 0 1px #65cab3;
+}
+
+.panel :global(.native-question) small[role="status"] {
+  display: block;
+  margin-top: 9px;
+  font-size: 12px;
+  color: #97efd6;
+}
+
+.panel :global(.native-question) li[data-marked] > span,
+.panel :global(.question-options) label:has(input:checked) b {
+  color: #97efd6;
+}
+
 .panel :global(.question-card) textarea {
   min-height: 78px;
   padding: 10px;

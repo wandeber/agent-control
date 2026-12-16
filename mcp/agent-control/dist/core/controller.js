@@ -1,5 +1,7 @@
 import { codexInboxThread } from "../activity/codex.js";
 import { ActivityMonitor } from "../activity/monitor.js";
+import { NativeInbox } from "./native-inbox.js";
+import { controlInbox } from "./inbox-console.js";
 import { harnessForBackend } from "./harnesses.js";
 import { projectAgentTimeline } from "./agent-timeline.js";
 import { UserQuestions } from "./user-questions.js";
@@ -6615,6 +6617,14 @@ export class AgentController {
             question_id, reference: question_id.split("_")[1].slice(0, 6).toUpperCase(), agent_title, run_title, title, created_at, notice, questions, attachments
         }));
         return { questions, native: native.map(group => ({ ...group, read_only: true })) };
+    }
+    controlInbox(operation, target, signal) {
+        this.requireInboxOperator();
+        return controlInbox(this.store, this.userQuestions, operation, target, signal);
+    }
+    nativeInbox() {
+        this.requireInboxOperator();
+        return new NativeInbox(this.store);
     }
     replyInbox(input) {
         this.requireInboxOperator();

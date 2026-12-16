@@ -10,6 +10,7 @@ type Answer = { kind: "option"; option_id: string; label: string } | { kind: "te
 export interface NativeInboxDelivery {
   native_id: string;
   activity_id: string;
+  target: { thread_id: string; turn_id: string; call_id: string; question_index: number; kind: CodexQuestionRef["kind"]; question_key?: string };
   prompt: string;
   answer: Answer;
   delivery_state: "pending" | "confirmed";
@@ -33,9 +34,12 @@ function sourceThread(activityId: string) {
   return activityId.startsWith("codex:") ? activityId.slice("codex:".length) : "";
 }
 
-function delivery({ native_id, activity_id, prompt, answer_json, recorded_at, confirmed_at }: Row): NativeInboxDelivery {
+function delivery({ native_id, activity_id, binding_json, prompt, answer_json, recorded_at, confirmed_at }: Row): NativeInboxDelivery {
+  const ref = JSON.parse(binding_json) as CodexQuestionRef;
   return {
     native_id, activity_id, prompt, answer: JSON.parse(answer_json) as Answer,
+    target: { thread_id: sourceThread(activity_id), turn_id: ref.turnId, call_id: ref.callId, question_index: ref.index,
+      kind: ref.kind, question_key: ref.questionKey },
     delivery_state: confirmed_at ? "confirmed" : "pending", recorded_at, confirmed_at,
     evidence: confirmed_at ? "codex_native_reply" : null, turn_acceptance: "unverified"
   };

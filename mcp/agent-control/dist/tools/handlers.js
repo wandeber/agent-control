@@ -28,6 +28,16 @@ export async function handleTool(controller, name, input, signal) {
         });
         case "inbox_send": return controller.sendInbox(input, signal);
         case "inbox_list": return controller.listInbox();
+        case "inbox_view":
+        case "inbox_select":
+        case "inbox_play": {
+            const { console: target, ...fields } = input;
+            const op = name === "inbox_view" ? "view" : name === "inbox_select" ? "select" : "play";
+            return controller.controlInbox({ ...fields, op }, target, signal);
+        }
+        case "inbox_native_record": return controller.nativeInbox().record(input);
+        case "inbox_native_deliveries": return { deliveries: controller.nativeInbox().deliveries({ native_id: maybeString(input.native_id) }) };
+        case "inbox_native_confirm": return controller.nativeInbox().confirm({ native_id: String(input.native_id) });
         case "inbox_reply": return controller.replyInbox(input);
         case "question_ask": return controller.askUserQuestion(input, signal);
         case "question_get": return controller.getUserQuestion(String(input.question_id), { agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });

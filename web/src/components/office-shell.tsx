@@ -639,7 +639,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
       {usage}
     </div> : <>
     <City/>
-    <OfficeAttention draggable={desktop?.mode === "main" && window.__AGENT_CONTROL_PLATFORM__ === "macos"}>
+    <OfficeAttention control={browser?.inbox} draggable={desktop?.mode === "main" && window.__AGENT_CONTROL_PLATFORM__ === "macos"}>
       {navigation && <MenuButton label="Agent Control" trigger={<Menu size={20}/>} className="office-menu office-navigation" panelClassName="office-popover">
         {navigation}
       </MenuButton>}

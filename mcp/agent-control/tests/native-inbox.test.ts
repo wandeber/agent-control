@@ -64,6 +64,7 @@ it("persists one explicit answer by its public question identity and hides only 
 
     expect(recorded).toMatchObject({
       activity_id: activity, prompt, answer: { kind: "option", option_id: "3", label: "Wet" },
+      target: { thread_id: "operator", turn_id: "turn-a", call_id: "call-a", question_index: 0, kind: "async" },
       delivery_state: "pending", confirmed_at: null, evidence: null, turn_acceptance: "unverified"
     });
     expect(inbox.isPending(activity, id)).toBe(false);

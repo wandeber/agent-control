@@ -6,9 +6,10 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { questionInboxQueryKey, useQuestionInbox } from "@/lib/api";
 import type { UserQuestionRequest } from "@/lib/types";
 import { QuestionInbox } from "./user-questions";
+import type { InboxControl } from "./office-inbox-control";
 import styles from "./office-attention.module.css";
 
-export function OfficeAttention({ children, draggable }: { children: ReactNode; draggable: boolean }) {
+export function OfficeAttention({ children, draggable, control }: { children: ReactNode; draggable: boolean; control?: InboxControl }) {
   const inbox = useQuestionInbox();
   const cache = useQueryClient();
   const [expanded, setExpanded] = useState(false);
@@ -62,7 +63,8 @@ export function OfficeAttention({ children, draggable }: { children: ReactNode; 
       collapse();
     }}>
       <QuestionInbox requests={questions} native={native} expanded={expanded} onExpandedChange={setExpanded}
-        officePanel={{ id: panelId, className: styles.panel, stale: inbox.isError, loading: inbox.isPending }} onAnswered={removeAnswered} />
+        officePanel={{ id: panelId, className: styles.panel, stale: inbox.isError, loading: inbox.isPending,
+          control: expanded && inbox.isSuccess ? control : undefined }} onAnswered={removeAnswered} />
     </div>
   </>;
 }

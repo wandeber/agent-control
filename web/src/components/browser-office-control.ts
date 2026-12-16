@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OfficeConsoleTarget } from "../../../mcp/agent-control/src/office-console-protocol";
+import type { InboxOperation, InboxView } from "../../../mcp/agent-control/src/office-inbox-protocol";
+import { controlInbox, type InboxControl } from "./office-inbox-control";
 import { controlApiBase } from "@/lib/api";
 import { desktopWindow } from "@/lib/desktop-console";
 import { shouldTryMcpApp } from "@/lib/mcp-app";
 import type { Channel } from "@/lib/office";
 
 type Command = { id: string; expiresAt: number } &
-  ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" });
+  ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" } | { action: "inbox"; operation: InboxOperation });
 type ReloadMarker = Extract<Command, { action: "reload" }> & { office?: OfficeResume };
-type Receipt = { id: string; status: "applied" | "unavailable"; message?: string };
+type Receipt = { id: string; status: "applied" | "unavailable"; message?: string; inbox?: InboxView };
 export type OfficeResume = {
   projectId?: string;
   scrollTop: number;
@@ -33,6 +35,7 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
   const [intent, setIntent] = useState<OfficeIntent>();
   const receipt = useRef<Receipt>(undefined);
   const resume = useRef<(() => OfficeResume) | undefined>(undefined);
+  const inbox: InboxControl = useRef(undefined);
   const currentScreen = useRef(screen);
   const documentInstance = useRef<{
     tabId: string; pageId: string;
@@ -74,6 +77,7 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
       if (abort.signal.aborted || leaving || polling) return;
       clearTimeout(timer);
       polling = true;
+      let acknowledge = false;
       try {
         if (!currentScreen.current) return;
         if (restored && !restored.office && restored.expiresAt > Date.now() && receipt.current?.id !== restored.id) {
@@ -81,22 +85,32 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
           finish(restored.id);
         }
         const visible = document.visibilityState === "visible";
+        const sent = visible ? receipt.current : undefined;
         const response = await fetch(path, {
           method: "POST", cache: "no-store", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2500)]),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ tabId, pageId, visible, focused: document.hasFocus(),
             desktop: desktopWindow() === "main" || undefined,
-            receipt: visible ? receipt.current : undefined })
+            inboxViewId: currentScreen.current === "office" ? inbox.current?.view_id ?? null : null, receipt: sent })
         });
         if (!response.ok) {
           missingRoute = response.status === 404 || response.status === 405;
           return;
         }
         const { command } = await response.json() as { command?: Command };
+        if (sent?.inbox && receipt.current === sent) receipt.current = undefined;
         if (abort.signal.aborted || !command || command.expiresAt <= Date.now()) return;
         if (command.id !== active && document.visibilityState === "visible") {
           active = command.id;
-          if (command.action === "reload") {
+          if (command.action === "inbox") {
+            try {
+              const view = await controlInbox(inbox, command.operation, command.expiresAt);
+              receipt.current = { id: active, status: "applied", inbox: view };
+            } catch (error) {
+              receipt.current = { id: active, status: "unavailable", message: error instanceof Error ? error.message.slice(0, 512) : "Inbox unavailable." };
+            }
+            acknowledge = true;
+          } else if (command.action === "reload") {
             sessionStorage.setItem(reloadKey, JSON.stringify({
               ...command, office: currentScreen.current === "office" ? resume.current?.() : undefined
             }));
@@ -111,7 +125,7 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
         // The API process may restart independently of the console.
       } finally {
         polling = false;
-        if (!abort.signal.aborted && !leaving) timer = setTimeout(poll, missingRoute ? 5000 : 800);
+        if (!abort.signal.aborted && !leaving) timer = setTimeout(poll, acknowledge ? 0 : missingRoute ? 5000 : 800);
       }
     }
 
@@ -135,7 +149,7 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
     };
   }, [finish, openOffice]);
 
-  return { intent, finish, resume };
+  return { intent, finish, resume, inbox };
 }
 
 export type BrowserOfficeControl = ReturnType<typeof useBrowserOfficeControl>;

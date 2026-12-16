@@ -14,7 +14,10 @@ const catalog = "/api/control/agent-definitions";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const maxSpriteBytes = 2 * 1024 * 1024;
-const inboxTools = new Set(["inbox_send", "inbox_list", "inbox_reply", "question_get", "question_wait"]);
+const inboxTools = new Set([
+  "inbox_send", "inbox_list", "inbox_reply", "inbox_view", "inbox_select", "inbox_play",
+  "inbox_native_record", "inbox_native_deliveries", "inbox_native_confirm", "question_get", "question_wait"
+]);
 const configurationTools = new Set([
   "office_company_list", "office_company_create", "office_department_configure",
   "agent_definition_list", "agent_definition_get", "agent_definition_inventory", "agent_definition_configure"

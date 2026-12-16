@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, Inbox, MessageCircleQuestion } from "lucide-react";
 import { answerUserQuestion, reviewMediaUrl } from "@/lib/api";
 import { useConsoleSelection } from "./console-selection";
+import { useInboxCard, type InboxControl } from "./office-inbox-control";
 import type { NativeQuestionGroup } from "@/lib/activity";
 import type { UserQuestionAnswers, UserQuestionRequest } from "@/lib/types";
 
@@ -23,7 +24,7 @@ export function QuestionInbox({ requests, native = [], expanded, onExpandedChang
   onExpandedChange: (expanded: boolean) => void;
   onSelectAgent?: (request: UserQuestionRequest) => void;
   onAnswered?: (question: UserQuestionRequest) => void;
-  officePanel?: { id: string; className: string; stale: boolean; loading?: boolean };
+  officePanel?: { id: string; className: string; stale: boolean; loading?: boolean; control?: InboxControl };
 }) {
   const pending = [
     ...requests.filter(request => request.state === "pending"),
@@ -81,8 +82,9 @@ export function QuestionInbox({ requests, native = [], expanded, onExpandedChang
       </p>}
       {/* Keep each form mounted so paging and live updates preserve unfinished answers. */}
       {pending.map((request, index) => <div key={request.question_id} hidden={index !== page}>
-        {"group" in request ? <NativeCard group={request.group} /> :
-          <QuestionCard request={request} onSelectAgent={onSelectAgent} onAnswered={onAnswered} showReference={inOffice} showFiles={expanded && index === page} />}
+        {"group" in request ? <NativeCard group={request.group} control={index === page ? officePanel?.control : undefined} /> :
+          <QuestionCard request={request} control={index === page ? officePanel?.control : undefined}
+            onSelectAgent={onSelectAgent} onAnswered={onAnswered} showReference={inOffice} showFiles={expanded && index === page} />}
       </div>)}
     </div>
   </aside>;
@@ -100,43 +102,57 @@ export function QuestionCards({ requests, native, onSelectAgent, onAnswered }: {
   </div>;
 }
 
-function NativeCard({ group }: { group: NativeQuestionGroup }) {
+function NativeCard({ group, control }: { group: NativeQuestionGroup; control?: InboxControl }) {
+  const root = useRef<HTMLElement>(null);
+  const [marked, setMarked] = useState<Record<string, string>>({});
+  useInboxCard(control, {
+    root, question_id: group.activityId,
+    items: group.questions.map(({ nativeId }) => ({
+      id: nativeId ?? null, selected_option_ids: nativeId && marked[nativeId] ? [marked[nativeId]] : []
+    })),
+    select(id, option) {
+      if (!group.questions.find(question => question.nativeId === id)?.options?.some(entry => entry.id === option)) return false;
+      setMarked(current => ({ ...current, [id]: option }));
+      return true;
+    }
+  });
   const client = { "codex-cli": "Codex CLI", codex: "Codex Desktop", openchamber: "OpenChamber / OpenCode" }[group.source];
-  return <article className="question-card native-question" aria-label={`Pending question in ${client}`}>
+  return <article ref={root} className="question-card native-question" aria-label={`Pending question in ${client}`}>
     <div className="question-card-owner">
       <QuestionBadge count={1}/><strong>{group.name}</strong>
       <span title={group.project}>{group.project}</span>
     </div>
-    {group.questions.map(({ prompt, options }, index) => <section key={index}>
+    {group.questions.map(({ prompt, options, nativeId }, index) => <section key={nativeId ?? index}>
       <h3 dir="auto">{prompt ?? "Question pending"}</h3>
-      {options?.length ? <ol>{options.map((option, order) => <li key={order}>
-        <span aria-hidden="true">{order + 1}</span>
+      {options?.length ? <ol>{options.map((option, order) => <li key={order}
+        data-item-id={nativeId} data-option-id={option.id} data-marked={nativeId && option.id && marked[nativeId] === option.id || undefined}>
+        <span aria-hidden="true">{control && nativeId && order < 26 ? String.fromCharCode(65 + order) : order + 1}</span>
         <div dir="auto">{option.label}{option.description && <small>{option.description}</small>}</div>
       </li>)}</ol> : null}
+      {nativeId && marked[nativeId] && <small role="status">Selected locally · Not sent to Codex</small>}
     </section>)}
     <p>Read only · Answer in {client}</p>
   </article>;
 }
 
-function ReviewMedia({ request }: { request: UserQuestionRequest }) {
+function ReviewMedia({ request, selected, select }: { request: UserQuestionRequest; selected: number; select: (index: number) => void }) {
   const files = request.attachments!;
-  const [selected, select] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [failedFile, setFailedFile] = useState<string>();
   const preview = useRef<HTMLDialogElement>(null);
   const file = files[selected];
   const src = reviewMediaUrl(request.question_id, file.id);
-  const player = { crossOrigin: "anonymous" as const, controls: true, preload: "metadata", "aria-label": file.name, onError: () => setFailed(true) };
+  const player = { crossOrigin: "anonymous" as const, controls: true, preload: "metadata", "aria-label": file.name, onError: () => setFailedFile(file.id) };
   return <section className="question-review" aria-label="Files for review">
     <div className="review-files">{files.map((entry, index) => files.length > 1 ?
       <button key={entry.id} type="button" aria-pressed={selected === index} onClick={() => {
-        if (selected !== index) { setFailed(false); select(index); }
+        if (selected !== index) { setFailedFile(undefined); select(index); }
       }}>{entry.name}</button> : <strong key={entry.id}>{entry.name}</strong>)}</div>
     {!src ? <p>Open the local Agent Control console to preview this file.</p>
-      : failed ? <p role="alert">This file could not be played or displayed. Check the format and connection.</p>
+      : failedFile === file.id ? <p role="alert">This file could not be played or displayed. Check the format and connection.</p>
       : file.mime.startsWith("image/") ? <>
         <button type="button" className="review-zoom" aria-label={`Enlarge ${file.name}`} onClick={() => preview.current?.showModal()}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img crossOrigin="anonymous" src={src} alt={file.name} onError={() => setFailed(true)} /><Expand size={16}/>
+          <img crossOrigin="anonymous" src={src} alt={file.name} onError={() => setFailedFile(file.id)} /><Expand size={16}/>
         </button>
         <dialog ref={preview} aria-label={file.name} onClick={() => preview.current?.close()} onCancel={event => event.stopPropagation()}>
           <button type="button" aria-label="Close preview"><X size={20}/></button>
@@ -148,13 +164,16 @@ function ReviewMedia({ request }: { request: UserQuestionRequest }) {
   </section>;
 }
 
-function QuestionCard({ request, onSelectAgent, onAnswered, showReference = false, showFiles = true }: {
+function QuestionCard({ request, onSelectAgent, onAnswered, showReference = false, showFiles = true, control }: {
   request: UserQuestionRequest;
   onSelectAgent?: (request: UserQuestionRequest) => void;
   onAnswered?: (question: UserQuestionRequest) => void;
   showReference?: boolean;
   showFiles?: boolean;
+  control?: InboxControl;
 }) {
+  const root = useRef<HTMLFormElement>(null);
+  const [fileIndex, setFileIndex] = useState(0);
   const { refreshCurrentScreen } = useConsoleSelection();
   const [answers, setAnswers] = useState<UserQuestionAnswers>({});
   const [submitting, setSubmitting] = useState(false);
@@ -169,7 +188,22 @@ function QuestionCard({ request, onSelectAgent, onAnswered, showReference = fals
   const complete = Boolean(acknowledgment) || request.questions.every(item => (answers[item.id]?.option_ids.length ?? 0) > 0 || Boolean(answers[item.id]?.text.trim()));
   const update = (id: string, patch: Partial<UserQuestionAnswers[string]>) => setAnswers(previous => ({ ...previous, [id]: { ...(previous[id] ?? { option_ids: [], text: "" }), ...patch } }));
 
-  return <form className="question-card" data-question-id={request.question_id} onSubmit={async event => {
+  useInboxCard(pending && !submitting ? control : undefined, {
+    root, question_id: request.question_id,
+    items: request.questions.map(({ id }) => ({ id, selected_option_ids: answers[id]?.option_ids ?? [] })),
+    selected_attachment_id: request.attachments?.[fileIndex]?.id,
+    audioIds: request.attachments?.filter(entry => entry.mime.startsWith("audio/")).map(entry => entry.id),
+    openFile: id => setFileIndex(request.attachments!.findIndex(entry => entry.id === id)),
+    select(id, option) {
+      const item = request.questions.find(entry => entry.id === id);
+      if (acknowledgment || !item?.options?.some(entry => entry.id === option)) return false;
+      const current = answers[id]?.option_ids ?? [];
+      if (!current.includes(option)) update(id, { option_ids: item.multiple ? [...current, option] : [option] });
+      return true;
+    }
+  });
+
+  return <form ref={root} className="question-card" data-question-id={request.question_id} onSubmit={async event => {
     event.preventDefault();
     if (!pending || !complete || submitting) return;
     setSubmitting(true); setError(null);
@@ -191,19 +225,20 @@ function QuestionCard({ request, onSelectAgent, onAnswered, showReference = fals
     <h3>{request.title}{showReference && <code className="question-reference" title="Reference for a voice reply">
       #{request.question_id.replace(/^(question|inbox)_/, "").slice(0, 6).toUpperCase()}
     </code>}</h3>
-    {showFiles && request.attachments?.length ? <ReviewMedia request={request}/> : null}
+    {showFiles && request.attachments?.length ? <ReviewMedia request={request} selected={fileIndex} select={setFileIndex}/> : null}
     {acknowledgment ? <>
       <p className="question-notice" dir="auto">{first.prompt}</p>
       {current.answers?.reply?.text && <p dir="auto">{current.answers.reply.text}</p>}
     </> : request.questions.map(item => <fieldset key={item.id} disabled={!pending || submitting}>
       <legend>{item.prompt}</legend>
-      {item.options?.length ? <div className="question-options">{item.options.map(option => <label key={option.id}>
+      {item.options?.length ? <div className="question-options">{item.options.map((option, order) => <label key={option.id}
+        data-item-id={item.id} data-option-id={option.id}>
         <input type={item.multiple ? "checkbox" : "radio"} name={`${request.question_id}:${item.id}`} value={option.id}
           checked={displayed[item.id]?.option_ids.includes(option.id) ?? false}
           onChange={event => update(item.id, { option_ids: item.multiple
             ? event.target.checked ? [...(answers[item.id]?.option_ids ?? []), option.id] : (answers[item.id]?.option_ids ?? []).filter(id => id !== option.id)
             : [option.id] })} />
-        <span><span>{option.label}</span>{option.description ? <small>{option.description}</small> : null}</span>
+        <span>{showReference && <b aria-hidden="true">{String.fromCharCode(65 + order)}</b>}<span>{option.label}</span>{option.description ? <small>{option.description}</small> : null}</span>
       </label>)}</div> : null}
       <textarea rows={2} maxLength={8000} aria-label={`Written answer: ${item.prompt}`} placeholder={item.options ? "Or write your own answer…" : "Your answer…"}
         value={displayed[item.id]?.text ?? ""} onChange={event => update(item.id, { text: event.target.value })} />

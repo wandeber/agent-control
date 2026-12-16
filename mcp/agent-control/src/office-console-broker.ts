@@ -10,6 +10,7 @@ import {
   officeDestinationSchema, type OfficeDestination, type resolveOfficeDestination,
 } from "./office-console-destinations.js";
 import type { OfficeConsoleTarget } from "./office-console-protocol.js";
+import { inboxOperationSchema, inboxViewSchema, type InboxOperation, type InboxView } from "./office-inbox-protocol.js";
 import {
   discoverWindowsOfficeConsoles, listenWindowsOfficeConsole, windowsOfficeClientOptions, type WindowsOfficeEndpoint,
 } from "./office-console-windows-ipc.js";
@@ -25,15 +26,18 @@ const receiptSchema = z.object({
   id: z.string().uuid(),
   status: z.enum(["applied", "unavailable"]),
   message: z.string().max(512).optional(),
+  inbox: inboxViewSchema.optional(),
 }).strict();
 export const officeConsolePollSchema = pageIdentity.extend({
   visible: z.boolean(),
   focused: z.boolean(),
   desktop: z.boolean().optional(),
+  inboxViewId: z.string().uuid().nullable().optional(),
   receipt: receiptSchema.optional(),
 }).strict();
 
 const commandSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("inbox"), operation: inboxOperationSchema }).strict(),
   z.object({ action: z.literal("navigate"), destination: officeDestinationSchema }).strict(),
   z.object({ action: z.literal("reload") }).strict(),
 ]);
@@ -46,12 +50,12 @@ type Resolution = Awaited<ReturnType<typeof resolveOfficeDestination>>;
 type BrowserCommand = {
   id: string;
   expiresAt: number;
-} & ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" });
+} & ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" } | { action: "inbox"; operation: InboxOperation });
 type Pending = { command: BrowserCommand; pageId: string; delivered: boolean; receipt?: Receipt };
 type LivePage = Page & { visible: boolean; focused: boolean; desktop: boolean; expiresAt: number };
 
 export type OfficeConsoleDispatchResult =
-  | { status: "applied" | "unavailable" | "queued"; commandId: string; message?: string }
+  | { status: "applied" | "unavailable" | "queued"; commandId: string; message?: string; inbox?: InboxView; console?: "desktop" | "browser" }
   | { status: "no_console" | "ambiguous_console" | "busy" | "broker_unavailable"; message: string }
   | Exclude<Resolution, { target: OfficeConsoleTarget }>;
 
@@ -197,7 +201,8 @@ export class OfficeConsoleBroker {
   private listener?: Server | SecureServer;
 
   constructor(private readonly resolveDestination: (input: OfficeDestination) => Promise<Resolution>,
-    private readonly desktopServer = false) {}
+    private readonly desktopServer = false,
+    private readonly isPending?: (operation: Exclude<InboxOperation, { op: "view" }>) => boolean) {}
 
   async start() {
     try {
@@ -241,13 +246,27 @@ export class OfficeConsoleBroker {
     const validReceiptPage = reload ? !samePage || input.receipt?.status === "unavailable" : samePage;
     if (pending.delivered && input.receipt?.id === pending.command.id &&
         validReceiptPage) {
-      pending.receipt = input.receipt;
+      pending.receipt = pending.command.action === "inbox" && input.receipt.status === "applied" &&
+        (!input.receipt.inbox || input.inboxViewId !== input.receipt.inbox.view_id)
+        ? { id: input.receipt.id, status: "unavailable", message: "The inbox changed before confirmation. Inspect inbox_view again." }
+        : input.receipt;
       this.pending.delete(input.tabId);
       if (reload && !samePage) this.pages.delete(pageKey({ tabId: input.tabId, pageId: previousPage }));
       return {};
     }
     // A duplicated or newly opened document must not inherit another page's command.
     if (!samePage) return {};
+    if (pending.command.action === "inbox") {
+      const { operation } = pending.command;
+      const stale = operation.op !== "view" && (input.inboxViewId !== operation.view_id || !this.isPending?.(operation));
+      if (!input.inboxViewId || stale) {
+        pending.receipt = { id: pending.command.id, status: "unavailable", message: stale
+          ? "The visible request changed or is no longer pending. Inspect inbox_view again."
+          : "Open a pending request in the building or office inbox first." };
+        this.pending.delete(input.tabId);
+        return {};
+      }
+    }
     pending.delivered = true;
     return { command: pending.command };
   }
@@ -278,10 +297,12 @@ export class OfficeConsoleBroker {
       this.prune(Date.now());
       if (!this.pages.get(key)?.visible) return missing();
       const id = randomUUID();
-      const expiresAt = Date.now() + commandLifetime;
+      // Voice actions belong to the current view only. Never leave them queued
+      // to play or change a selection when a suspended window wakes later.
+      const expiresAt = Date.now() + (command.action === "inbox" ? receiptWait : commandLifetime);
       const browserCommand: BrowserCommand = destination
         ? { id, expiresAt, action: "navigate", target: destination.target }
-        : { id, expiresAt, action: "reload" };
+        : command.action === "inbox" ? { id, expiresAt, ...command } : { id, expiresAt, action: "reload" };
       const pending: Pending = { command: browserCommand, delivered: false, pageId };
       this.pending.set(tabId, pending);
       const waitUntil = Date.now() + receiptWait;
@@ -293,7 +314,14 @@ export class OfficeConsoleBroker {
       }
       if (pending.receipt) return {
         status: pending.receipt.status, commandId: id, message: pending.receipt.message,
+        ...(command.action === "inbox" && {
+          inbox: pending.receipt.inbox, console: this.pages.get(key)?.desktop ? "desktop" as const : "browser" as const
+        }),
       } satisfies OfficeConsoleDispatchResult;
+      if (command.action === "inbox") {
+        if (this.pending.get(tabId) === pending) this.pending.delete(tabId);
+        return { status: "unavailable", commandId: id, message: "No visible confirmation. Check inbox_view before retrying." };
+      }
       return {
         status: "queued", commandId: id, message: "The command is queued. The console has not confirmed that it applied it.",
       } satisfies OfficeConsoleDispatchResult;

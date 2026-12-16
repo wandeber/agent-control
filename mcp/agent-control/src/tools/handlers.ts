@@ -37,6 +37,17 @@ export async function handleTool(
     });
     case "inbox_send": return controller.sendInbox(input as import("./questions.js").InboxSendInput, signal);
     case "inbox_list": return controller.listInbox();
+    case "inbox_view":
+    case "inbox_select":
+    case "inbox_play": {
+      const { console: target, ...fields } = input;
+      const op = name === "inbox_view" ? "view" : name === "inbox_select" ? "select" : "play";
+      return controller.controlInbox({ ...fields, op } as import("../office-inbox-protocol.js").InboxOperation,
+        target as "desktop" | "browser" | undefined, signal);
+    }
+    case "inbox_native_record": return controller.nativeInbox().record(input as import("./questions.js").NativeRecordInput);
+    case "inbox_native_deliveries": return { deliveries: controller.nativeInbox().deliveries({ native_id: maybeString(input.native_id) }) };
+    case "inbox_native_confirm": return controller.nativeInbox().confirm({ native_id: String(input.native_id) });
     case "inbox_reply": return controller.replyInbox(input as import("./questions.js").InboxReplyInput);
     case "question_ask": return controller.askUserQuestion(input as import("./questions.js").QuestionAskInput, signal);
     case "question_get": return controller.getUserQuestion(String(input.question_id), { agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });

@@ -25,4 +25,11 @@ export function initializeQuestionSchema(db) {
     );
     create index if not exists ${media}_owner on ${media}(question_id);`);
     }
+    db.exec(`create table if not exists codex_native_answer_receipts (
+    native_id text primary key, activity_id text not null,
+    binding_json text not null, prompt text not null, answer_json text not null,
+    recorded_at text not null, confirmed_at text
+  );
+  create index if not exists codex_native_answer_receipts_pending on codex_native_answer_receipts(recorded_at)
+    where confirmed_at is null;`);
 }

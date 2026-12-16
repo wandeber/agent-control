@@ -1,4 +1,5 @@
 import { serveQuestionMedia } from "./question-media-response.js";
+import { NativeInbox } from "./core/native-inbox.js";
 import { consoleQuestionAnswerSchema } from "./tools/questions.js";
 import { canvasSetSchema } from "./tools/schemas.js";
 import { randomUUID } from "node:crypto";
@@ -51,7 +52,10 @@ export async function startControlServer(options: ControlServerOptions): Promise
   const chat = new ChatService(store, controller, activity, offices);
   const dictation = new DictationEngine();
   const usage = new UsageDashboardService(() => readUsageAttribution(store, agentDefinitions.list().agents));
-  const officeConsole = new OfficeConsoleBroker(input => resolveOfficeDestination(input, { offices, activity, chat }), options.desktop);
+  const officeConsole = new OfficeConsoleBroker(input => resolveOfficeDestination(input, { offices, activity, chat }), options.desktop,
+    operation => operation.question_id.startsWith("codex:")
+      ? operation.op === "select" && new NativeInbox(store).isPending(operation.question_id, operation.item_id)
+      : controller.pendingConsoleQuestions().some(item => item.question_id === operation.question_id));
   let uiOrigin = options.uiOrigin;
   const permissionTokens = new Map<string, { agent: string; request: string; expires: number }>();
   let closing = false;
@@ -163,7 +167,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         if (url.pathname === OFFICE_CONSOLE_POLL) {
           if (request.method !== "POST") sendJson(response, 405, { error: "Unsupported method." });
           else {
-            const input = officeConsolePollSchema.safeParse(await readJson(request, 4_096));
+            const input = officeConsolePollSchema.safeParse(await readJson(request, 16_384));
             if (input.success) sendJson(response, 200, officeConsole.poll(input.data));
             else sendJson(response, 400, { error: "Invalid Office console poll." });
           }

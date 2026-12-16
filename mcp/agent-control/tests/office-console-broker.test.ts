@@ -9,9 +9,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startControlServer } from "../src/control-server.js";
 import { dispatchOfficeConsoleCommand, OFFICE_CONSOLE_POLL } from "../src/office-console-broker.js";
+import type { InboxView } from "../src/office-inbox-protocol.js";
+import { SqliteStore } from "../src/storage/sqlite-store.js";
+import { UserQuestions } from "../src/core/user-questions.js";
 import { createWindowsOfficeListener, windowsOfficeClientOptions } from "../src/office-console-windows-ipc.js";
 
-type Receipt = { id: string; status: "applied" | "unavailable"; message?: string };
+type Receipt = { id: string; status: "applied" | "unavailable"; message?: string; inbox?: InboxView };
 type BrowserCommand = { id: string; expiresAt: number; action: string; target?: unknown };
 
 const windows = process.platform === "win32";
@@ -40,7 +43,7 @@ describe.skipIf(!windows && process.geteuid === undefined)("Office browser conso
     const running = await startControlServer({ host: "localhost", port: 0, uiOrigin: origin, desktop });
     servers.push(running);
     const url = `http://localhost:${(running.server.address() as AddressInfo).port}${OFFICE_CONSOLE_POLL}`;
-    return (input: { tabId: string; pageId: string; visible: boolean; focused: boolean; receipt?: Receipt }, requestOrigin = origin) => fetch(url, {
+    return (input: { tabId: string; pageId: string; visible: boolean; focused: boolean; inboxViewId?: string; receipt?: Receipt }, requestOrigin = origin) => fetch(url, {
       method: "POST",
       headers: { origin: requestOrigin, "content-type": "application/json" },
       body: JSON.stringify(input),
@@ -96,6 +99,39 @@ describe.skipIf(!windows && process.geteuid === undefined)("Office browser conso
     await expect(result).resolves.toMatchObject({ status: "applied" });
     await desktop({ ...main, visible: false });
     await expect(dispatchOfficeConsoleCommand({ action: "reload" }, undefined, "desktop")).resolves.toMatchObject({ status: "no_console" });
+  }, ipcTimeout);
+
+  it("binds a preview to the actual desktop card and refuses a stale selection", async () => {
+    const poll = await consoleServer("http://localhost:3889", true);
+    const main = { ...aPage(), desktop: true, inboxViewId: randomUUID() };
+    const store = new SqliteStore();
+    const { question_id } = new UserQuestions(store, () => {}).askThread(
+      { id: "design", name: "Ada", project: "Studio", directory: null },
+      { request_key: "mix", title: "Audio", questions: [{ id: "reply", prompt: "Which mix?", options: [{ id: "dry", label: "Dry" }] }] }
+    );
+    store.close();
+    const inbox = { view_id: main.inboxViewId, question_id, items: [{ id: "reply", selected_option_ids: ["dry"] }],
+      selected_attachment_id: "review_a", audio: { playing: true, current_time: 2.4 } };
+    await poll(main);
+    const inspect = dispatchOfficeConsoleCommand({ action: "inbox", operation: { op: "view" } }, undefined, "desktop");
+    const id = await vi.waitFor(async () => {
+      const { command } = await (await poll(main)).json();
+      expect(command).toMatchObject({ action: "inbox", operation: { op: "view" } });
+      return command.id;
+    }, deliveryWait);
+    await poll({ ...main, receipt: { id, status: "applied", inbox } });
+    await expect(inspect).resolves.toMatchObject({ status: "applied", console: "desktop", inbox });
+    const select = dispatchOfficeConsoleCommand({ action: "inbox",
+      operation: { op: "select", question_id, view_id: inbox.view_id, item_id: "reply", option_id: "dry" } }, undefined, "desktop");
+    const switched = { ...main, inboxViewId: randomUUID() };
+    let done = false;
+    void select.then(() => { done = true; });
+    await vi.waitFor(async () => {
+      expect(await (await poll(switched)).json()).toEqual({});
+      expect(done).toBe(true);
+    }, deliveryWait);
+    await expect(select).resolves.toMatchObject({ status: "unavailable", message: expect.stringContaining("changed") });
+    expect(await (await poll(main)).json()).toEqual({});
   }, ipcTimeout);
 
   it("declines ambiguous consoles and accepts a reload receipt only from the new visible page", async () => {

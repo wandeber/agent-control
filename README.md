@@ -626,7 +626,8 @@ pending Codex questions as read-only cards. Async requests use the current
 turn's question IDs, titles and available choices. Blocking requests use
 structured tool arguments in the current session log. If only a pending
 signal is available, the card shows a notice. Answer in the original Codex
-client. The card clears on resolution or turn end. Native cards are separate
+client. The card clears on resolution, turn end or an explicit local answer
+recorded by the operator. Native cards are separate
 from Agent Control questions and file reviews, which remain answerable here.
 
 Use **Assign work** for one or more departments. Select a department sign
@@ -1636,9 +1637,12 @@ agentctl canvas positions set --run RUN_ID --revision 0 --file positions.json
 
 - `inbox_send` accepts a stable `request_key`, `title`, `text`, optional `options` and optional `review_files`. Use `notice: true` for an acknowledgment, or `wait: true` to wait for the user's answer. An indexed local Codex thread can send without creating a run. File access is rooted in the indexed working directory. Authenticated workers retain their existing project and run boundaries.
 - `inbox_list` shows pending requests and their short references to a personal local Codex operator thread. It returns file metadata only. Spawned threads and managed workers cannot read the global queue or answer on the user's behalf.
+- `inbox_view` inspects the open card in the focused or only visible console. Pass `console: "desktop"` for the desktop app. Reuse its console, `view_id` and `question_id` with `inbox_play` to play a review's audio, or with `inbox_select` and the exact `item_id` and `option_id` to mark a choice. Playback requires observable progress. A selection leaves the request pending. The view ID expires on changing the card, file or document, or closing the panel.
 - `inbox_reply` relays a user's explicit choice from another personal thread, including a voice conversation. Match the sender and subject or short reference first, then pass the exact full `question_id`. Supply `option_id`, `text` or both for a single question. Use the `answers` map for multiple questions or multiple selections. Identical replies are safe to retry. A conflicting reply cannot change the first one.
 
-The [Office skill](skills/agent-office/SKILL.md) includes sample requests and a local MCP helper for existing threads with an older tool list. An answer is available to the original `question_wait` or `question_get`. It never starts another turn.
+- For a public native Codex question with a verified identity, `inbox_native_record` stores the user's explicit option or text in the local database and retires only that alert. `inbox_native_deliveries` recovers pending answers and exact targets, or retrieves any saved receipt by `native_id`. Delivery still requires the original Codex form. `inbox_native_confirm` checks for the same answer in the original turn's structured reply or blocking tool output. An unavailable projection, missing turn boundary, ambiguous response or ordinary chat message leaves delivery pending. A confirmed receipt does not prove that the model used the answer.
+
+The [Office skill](skills/agent-office/SKILL.md) includes sample requests and a local MCP helper for existing threads with an older tool list. For Agent Control requests, an answer is available to the original `question_wait` or `question_get`. It never starts another turn.
 
 ### Questions from agents
 
