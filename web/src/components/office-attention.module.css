@@ -194,8 +194,8 @@
   box-shadow: 0 -1px #ffffff12, 0 -8px 18px #13131f33;
 }
 
-.panel :global(.question-card) :is(legend, .question-notice) {
-  white-space: pre-wrap;
+.panel :global(.delivery-action) {
+  color: #a7e6bf;
 }
 
 .panel :global(.review-zoom) img {

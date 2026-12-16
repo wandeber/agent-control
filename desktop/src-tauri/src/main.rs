@@ -9,7 +9,7 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    webview::NewWindowResponse,
+    webview::{DownloadEvent, NewWindowResponse},
     AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
@@ -178,6 +178,20 @@ fn create_window(app: &AppHandle, ports: Ports, chat: Option<Url>) -> tauri::Res
             env!("CARGO_PKG_VERSION")
         ))
         .disable_drag_drop_handler()
+        // WKWebView cancels HTML downloads without a delegate. Only allow
+        // blobs created by this console, in the system downloads folder.
+        .on_download(move |webview, event| match event {
+            DownloadEvent::Requested { url, destination } => {
+                url.scheme() == "blob"
+                    && url.origin() == ports.url().origin()
+                    && webview.state::<Online>().0.load(Ordering::Acquire)
+                    && webview
+                        .path()
+                        .download_dir()
+                        .is_ok_and(|dir| destination.parent() == Some(dir.as_path()))
+            }
+            _ => true,
+        })
         .on_navigation(move |url| {
             (!detached && is_launcher(url))
                 || (guard.state::<Online>().0.load(Ordering::Acquire) && ports.is_console(url))

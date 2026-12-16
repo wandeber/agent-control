@@ -54,7 +54,7 @@ body {
 }
 
 /* Match native window chrome, including menus and popovers mounted in portals.
-   Keep text selection local to editing surfaces and conversation content. */
+   Keep selection local to fields, conversations and inbox content. */
 body, button, summary {
   -webkit-user-select: none;
   user-select: none;
@@ -62,7 +62,7 @@ body, button, summary {
 
 input, textarea, [contenteditable]:not([contenteditable="false"]),
 .chat-message-content, .chat-activity-body pre, .chat-tools pre,
-.question-cards :is(legend, .question-notice, .question-options span, .native-question [dir="auto"]) {
+.question-content {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1886,7 +1886,22 @@ select {
 .native-question > p { margin-top: 12px; color: var(--chat-soft, var(--muted)); font-size: 11px; }
 .question-card fieldset { min-width: 0; margin: 0 0 12px; }
 .question-card legend { float: none; width: 100%; padding: 0; margin-bottom: 8px; font-size: 12px; line-height: 1.5; }
-.question-notice { margin-bottom: 12px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.question-content { cursor: text; white-space: pre-wrap; }
+.question-content:focus-visible { outline: 2px solid #5eead4; outline-offset: 2px; border-radius: 2px; }
+.question-card p.question-content { margin-bottom: 12px; font-size: 13px; line-height: 1.5; }
+.delivery-text { margin-bottom: 12px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, currentColor 4%, transparent); }
+.delivery-text > div, .delivery-download { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+.delivery-text > div { padding: 6px 7px 6px 12px; border-bottom: 1px solid var(--line); font-weight: 550; }
+.delivery-text > p { padding: 0 12px 10px; font-size: 12px; }
+.delivery-action { display: inline-flex; gap: 6px; align-items: center; padding: 7px 9px; border-radius: 6px; background: var(--raised); color: var(--foreground); font-weight: 600; }
+.delivery-action:hover:enabled { background: color-mix(in srgb, var(--foreground) 9%, var(--raised)); }
+.delivery-text .delivery-action { margin-inline-start: auto; }
+.question-card .delivery-text textarea[readonly] {
+  field-sizing: content; min-height: 0; max-height: 36dvh; padding: 11px 12px; border: 0;
+  line-height: 1.55; font-size: 13px; background: transparent; resize: none; overflow-wrap: anywhere;
+}
+.question-card .delivery-text textarea[readonly]:focus:not(:focus-visible) { outline: none; }
+.delivery-download { margin-top: 9px; flex-wrap: wrap; gap: 10px; }
 .question-options { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }
 .question-options label { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; cursor: pointer; }
 .question-options label:has(input:checked) { border-color: #14b8a6; background: color-mix(in srgb, #14b8a6 12%, var(--panel-solid)); }

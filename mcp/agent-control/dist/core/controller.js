@@ -6590,7 +6590,8 @@ export class AgentController {
         const content = {
             title: input.title, request_key: input.request_key, review_files: input.review_files,
             notice: input.notice ? true : undefined,
-            questions: [{ id: "reply", prompt: input.text, options: input.notice ? [{ id: "seen", label: "Got it" }] : input.options }]
+            // Keep the stored acknowledgment stable so retries also match older notices.
+            questions: [{ id: "reply", prompt: input.text ?? "", options: input.notice ? [{ id: "seen", label: "Got it" }] : input.options }]
         };
         const id = currentMcpThreadId();
         const token = input.agent_token ?? (process.env[AGENT_CONTROL_TOKEN_ENV]?.trim() || undefined);
@@ -8920,5 +8921,5 @@ function deleteRuntimePath(result, path) {
     }
 }
 function userQuestionWorkerContract(agentId) {
-    return `Agent Control user questions: your registered agent_id is ${agentId}. For a material user decision, call question_ask with this agent_id, a stable request_key, a short title, and 1–3 questions ({id,prompt,options?:[{id,label,description?}]}). For a media review, include review_files with up to three project-relative media paths. The user sees them in the shared console. Use your own authenticated runtime identity; never borrow credentials. The default waits one hour and returns the user's saved answers. For independent work use wait=false, then question_wait. After timeout or interrupted transport recover this same question with question_get/question_wait; do not duplicate it or end the turn while required work remains. If these tools are unavailable, hand the question to the original conversation. Never answer for the user. A clarification is not a backend permission or flow-gate approval.`;
+    return `Agent Control user questions: your registered agent_id is ${agentId}. For a material user decision, call question_ask with this agent_id, a stable request_key, a short title, and 1–3 questions ({id,prompt,options?:[{id,label,description?}]}). For a media review, include review_files with up to three project-relative media paths. For a requested delivery without a question, use inbox_send with notice=true, request_key, title and exact text or project-relative review_files (up to three files, 32 MiB total). The user sees them in the shared console. Use your own authenticated runtime identity; never borrow credentials. The default waits one hour and returns the user's saved answers. For independent work use wait=false, then question_wait. After timeout or interrupted transport recover this same question with question_get/question_wait; do not duplicate it or end the turn while required work remains. If these tools are unavailable, hand the question to the original conversation. Never answer for the user. A clarification is not a backend permission or flow-gate approval.`;
 }

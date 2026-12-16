@@ -1,6 +1,6 @@
 ---
 name: agent-office
-description: Use the local Agent Control Office from a Codex thread. Applies to inbox questions, notices, file reviews, playing audio or selecting choices by voice, recording native Codex answers, checking their delivery, opening or reloading a console, configuring companies or departments, assigning work, reading results and posting to Office channels.
+description: Use the local Agent Control Office from a Codex thread. Applies to inbox questions, text, URL and file deliveries, file reviews, playing audio or selecting choices by voice, recording native Codex answers, checking their delivery, opening or reloading a console, configuring companies or departments, assigning work, reading results and posting to Office channels.
 ---
 
 # Agent Office
@@ -15,9 +15,23 @@ Use `inbox_send` from the sending thread for something that needs the user's att
 {"request_key":"intro-v2","title":"Opening scene","text":"Which mix should I keep?","options":[{"id":"quiet","label":"Soft piano"},{"id":"full","label":"Full band"}],"review_files":["exports/intro.png","exports/theme.wav"],"wait":true}
 ```
 
-- Set `notice: true` without options to request a simple acknowledgment. Skip routine progress updates. Files must be relative to the thread's project or the registered worker's project. Attach only the intended files, up to three images, audio or video clips totaling 32 MiB. Media stays local.
+- Skip routine progress updates. For a review, attach only the intended images, audio or video clips. All attachments must be relative to the thread's project or the registered worker's project. Up to three files totaling 32 MiB stay local. Hidden files, links and paths outside the project are rejected.
 - The default returns immediately. Set `wait: true` for a decision needed in this turn. After a timeout or interrupted call, recover with `question_wait` or `question_get` and the full `question_id` from the receipt. Retry the identical request with the same key if the receipt was lost. Never create a new key just to retry.
 - Registered workers can also use `question_ask` for up to three questions. Both tools feed the same inbox. A worker can retrieve its own answers.
+
+## Deliver text, links or files
+
+For material the user wants to receive without answering a question, use `inbox_send` with `notice: true`. Omit `options`. Put context in the title and send the exact copyable text (up to 4000 characters) in `text`. For a link, put only the URL there. You can omit text when delivering files. Use the same attachment limits as reviews. Other requested regular files are available for download without an inline preview. Never include secrets.
+
+```json
+{"request_key":"usage-link","title":"OpenAI usage","notice":true,"text":"https://platform.openai.com/usage"}
+```
+
+```json
+{"request_key":"art-v1","title":"Artwork and notes","notice":true,"review_files":["exports/cover.png","exports/notes.pdf"]}
+```
+
+Copying or downloading leaves the delivery pending. Accept removes only that delivery from the queue. The sender can recover its receipt with `question_get`. Acknowledgment records `seen` and grants no permission.
 
 ## Control the visible inbox by voice
 

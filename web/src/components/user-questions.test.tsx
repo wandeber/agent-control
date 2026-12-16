@@ -31,20 +31,28 @@ it("shows native choices in the inbox and chat without adding a second answer fo
   for (const text of ["Mira", "Which mix?", "Dry", "Original", "Wet", "Answer in Codex Desktop"]) expect(chat).toContain(text);
   expect(chat).not.toMatch(/<form|<input|<button|<textarea/);
 });
-it("shows voice references and presents a notice as a single acknowledgment", () => {
+it("offers copy and accept for existing notices and keeps reply fields only on questions", () => {
   const notice = {
     ...question("Mira"), question_id: "inbox_abcdef12345678901234", notice: true, title: "Ready to review",
-    questions: [{ id: "reply", prompt: "The final cut is ready.", options: [{ id: "seen", label: "Got it" }] }]
+    questions: [{ id: "reply", prompt: "https://example.com/a%20b?x=1&y=two", options: [{ id: "seen", label: "Got it" }] }]
   };
   const html = renderToStaticMarkup(<ConsoleSelectionProvider><QuestionInbox
     requests={[notice, { ...question("Sol"), question_id: "question_123abc45678901234567" }]}
     expanded onExpandedChange={() => {}} officePanel={{ id: "office-inbox", className: "hud", stale: false }} />
   </ConsoleSelectionProvider>);
-  expect(html).toContain("The final cut is ready.");
+  expect(html).toContain("https://example.com/a%20b?x=1&amp;y=two");
+  expect(html).toMatch(/<textarea[^>]*readOnly=""[^>]*aria-label="Delivered link"/i);
   expect(html).toContain("#ABCDEF");
   expect(html).toContain("#123ABC");
-  expect(html).toMatch(/<button class="question-submit" type="submit">Got it<\/button>/);
-  expect(html.match(/<textarea/g)).toHaveLength(1);
+  expect(html).toContain("Copy</button>");
+  expect(html).toContain("Accept</button>");
+  expect(html.match(/Written answer:/g)).toHaveLength(1);
+});
+it("keeps a saved written answer available to read and copy without an editable response", () => {
+  const saved = { ...question("Ada"), state: "answered" as const, answers: { style: { option_ids: ["dark"], text: "Keep the warm lighting." } } };
+  const html = renderToStaticMarkup(<ConsoleSelectionProvider><QuestionCards requests={[saved]}/></ConsoleSelectionProvider>);
+  expect(html).toContain("Keep the warm lighting.");
+  expect(html).not.toMatch(/<textarea|Send answer/);
 });
 function snapshot(agent: string, from: number, until: number, spans: Array<[number, number | null]>): DashboardSnapshot {
   return { generated_at: date(until), agents: [{ agent_id: agent, title: agent, status: "running" }], computed_agents: [], flow_instances: [], flow_steps: [], flows: [], latest_events: [], user_questions: [],

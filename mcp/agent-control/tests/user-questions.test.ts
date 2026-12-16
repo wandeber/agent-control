@@ -11,6 +11,7 @@ import { CodexThreadAdapter } from "../src/adapters/codex-thread-adapter.js";
 import { AdapterRegistry } from "../src/adapters/registry.js";
 import { withMcpCaller } from "../src/core/caller-context.js";
 import { handleTool } from "../src/tools/handlers.js";
+import { inboxSendSchema } from "../src/tools/questions.js";
 import { startControlServer } from "../src/control-server.js";
 import { UserQuestions } from "../src/core/user-questions.js";
 
@@ -47,6 +48,43 @@ describe("personal inbox", () => {
   const input = { request_key: "cover", title: "Illustration", text: "Which version?", options: [{ id: "blue", label: "Blue" }] };
   const voice = { threadId: "voice" };
   const sender = { threadId: "design" };
+
+  it("preserves exact delivery text and accepts only an explicit acknowledgment of that item", async () => {
+    const text = "  https://example.com/a%20b?x=1&y=two#cover\n";
+    const delivery = inboxSendSchema.parse({ title: "Link", request_key: "link", text, notice: true });
+    const { question } = await withMcpCaller(sender, () => controller.sendInbox(delivery));
+    const { question: other } = await withMcpCaller(sender, () => controller.sendInbox(input));
+    const { question_id } = question;
+    expect(question.questions[0].prompt).toBe(text);
+    expect(() => withMcpCaller(voice, () => controller.replyInbox({ question_id, text: "ok" }))).toThrow("acknowledgment");
+    withMcpCaller(voice, () => controller.replyInbox({ question_id, option_id: "seen" }));
+    expect(controller.pendingConsoleQuestions()).toEqual([other]);
+    expect((await withMcpCaller(sender, () => controller.sendInbox(delivery))).question).toMatchObject({ question_id, state: "answered" });
+  });
+
+  it("delivers a worker's requested files as local snapshots, with unrecognized content download-only", async () => {
+    const w = worker("Design", controller.createRun({ title: "Studio", repoDir: root, ...auth }));
+    const payload = "<html>example</html>";
+    writeFileSync(join(root, "page.html"), payload);
+    writeFileSync(join(root, "poster.gif"), "GIF89a");
+    const files = { request_key: "bundle", title: "Assets", agent_token: w.agent.agent_token, review_files: ["page.html", "poster.gif"] };
+    expect(inboxSendSchema.safeParse(files).success).toBe(false);
+    const delivery = inboxSendSchema.parse({ ...files, notice: true });
+    await expect(controller.sendInbox({ ...delivery, review_files: ["../page.html"] })).rejects.toThrow("relative path");
+    const { question } = await controller.sendInbox(delivery);
+    expect(question).toMatchObject({ agent_title: "Design", questions: [{ prompt: "" }],
+      attachments: [{ name: "page.html", mime: "application/octet-stream" }, { name: "poster.gif", mime: "image/gif" }] });
+    writeFileSync(join(root, "page.html"), "changed");
+    const origin = "http://localhost:3888";
+    const api = await startControlServer({ host: "localhost", port: 0, uiOrigin: origin });
+    try {
+      const base = `http://localhost:${(api.server.address() as { port: number }).port}/api/control/questions`;
+      const response = await fetch(`${base}/${question.question_id}/media/${question.attachments![0].id}`, { headers: { origin } });
+      expect(response.headers.get("content-disposition")).toBe("attachment");
+      expect(response.headers.get("content-type")).toBe("application/octet-stream");
+      expect(await response.text()).toBe(payload);
+    } finally { await api.close(); }
+  });
 
   it("routes an operator answer to the waiting independent thread and advances to an unrelated worker", async () => {
     writeFileSync(join(root, "cover.gif"), "GIF89a");

@@ -23,6 +23,7 @@ export function serveQuestionMedia(store: SqliteStore, request: IncomingMessage,
   response.writeHead(range ? 206 : 200, {
     "Content-Type": mime, "Content-Length": data.length, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
+    ...(mime === "application/octet-stream" ? { "Content-Disposition": "attachment" } : {}),
     ...(range ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {})
   });
   response.end(data);

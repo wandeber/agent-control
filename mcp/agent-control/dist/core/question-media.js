@@ -59,13 +59,13 @@ function mediaType(name, data) {
 }
 // Never turn a question into a general filesystem reader. Bind the bytes once,
 // under the authenticated worker's project, in the question's transaction.
-export function attachReviews(store, question, directory, files) {
+export function attachReviews(store, question, directory, files, delivery = false) {
     if (!directory || !isAbsolute(directory))
         throw new ControllerError("File review requires a registered project directory.", "tool_error");
     let remaining = maximum;
     const save = store.db.prepare(`insert into ${questionTables(question).media} (question_id,id,source,mime,body) values (?,?,?,?,?)`);
     return files.map(source => {
-        const invalid = new ControllerError("Attach a supported media file inside the agent project using a relative path, without symlinks or hidden files.", "tool_error");
+        const invalid = new ControllerError(`Attach a ${delivery ? "regular" : "supported media"} file inside the agent project using a relative path, without symlinks or hidden files.`, "tool_error");
         const parts = source.split(/[\\/]/);
         if (parts.some(part => !part || part.startsWith(".") || /[:\x00-\x1f]/.test(part)))
             throw invalid;
@@ -95,7 +95,7 @@ export function attachReviews(store, question, directory, files) {
                         throw invalid;
                     cursor += count;
                 }
-                const mime = mediaType(path, body);
+                const mime = mediaType(path, body) ?? (delivery ? "application/octet-stream" : undefined);
                 if (!mime)
                     throw invalid;
                 remaining -= body.length;

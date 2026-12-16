@@ -6,14 +6,21 @@ import { ControllerError } from "./errors.js";
 import { newId, nowIso } from "./ids.js";
 const questionKey = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/).refine(value => !["__proto__", "constructor", "prototype"].includes(value), "Use a unique question or option key.");
 export const optionSchema = z.object({ id: questionKey, label: z.string().trim().min(1).max(300), description: z.string().max(600).optional() }).strict();
-export const userQuestionItemSchema = z.object({
+const questionItem = z.object({
     id: questionKey, prompt: z.string().trim().min(1).max(4000),
     options: z.array(optionSchema).min(1).max(8).optional(), multiple: z.boolean().optional()
-}).strict().refine(item => !item.options || new Set(item.options.map(option => option.id)).size === item.options.length, "Option ids must be unique.");
-export const userQuestionContentSchema = z.object({
+}).strict();
+export const userQuestionItemSchema = questionItem.refine(item => !item.options || new Set(item.options.map(option => option.id)).size === item.options.length, "Option ids must be unique.");
+const questionContent = z.object({
     title: z.string().trim().min(1).max(200), questions: z.array(userQuestionItemSchema).min(1).max(3),
     notice: z.literal(true).optional(), review_files: reviewFilesSchema.optional(), request_key: z.string().trim().min(1).max(160)
-}).strict().refine(value => new Set(value.questions.map(item => item.id)).size === value.questions.length, "Question ids must be unique.");
+}).strict();
+export const userQuestionContentSchema = questionContent.refine(value => new Set(value.questions.map(item => item.id)).size === value.questions.length, "Question ids must be unique.");
+// Delivery text is a payload. Preserve whitespace for copying and allow file-only cards.
+const deliveryContent = questionContent.extend({
+    notice: z.literal(true),
+    questions: z.array(questionItem.extend({ prompt: z.string().max(4000) })).length(1)
+}).refine(value => value.questions[0]?.prompt.trim() || value.review_files?.length, "Deliver text or at least one file.");
 export const userQuestionAnswersSchema = z.record(z.object({
     option_ids: z.array(z.string().min(1).max(80)).max(8).default([]), text: z.string().trim().max(8000).default("")
 }).strict());
@@ -78,7 +85,7 @@ export class UserQuestions {
         });
     }
     save(owner, generation, directory, content) {
-        const { review_files, ...parsed } = userQuestionContentSchema.parse(content);
+        const { review_files, ...parsed } = (content.notice ? deliveryContent : userQuestionContentSchema).parse(content);
         const { requests, media } = questionTables(owner.question_id);
         const previous = this.store.db.prepare(`select * from ${requests} where agent_id=? and generation=? and request_key=?`)
             .get(owner.agent_id, generation, parsed.request_key);
@@ -93,7 +100,7 @@ export class UserQuestions {
         this.store.db.prepare(`insert into ${requests} (question_id,run_id,agent_id,generation,request_key,record_json,state,created_at) values (?,?,?,?,?,?,?,?)`)
             .run(record.question_id, record.run_id, record.agent_id, generation, record.request_key, JSON.stringify(record), record.state, record.created_at);
         if (review_files) {
-            record.attachments = attachReviews(this.store, record.question_id, directory, review_files);
+            record.attachments = attachReviews(this.store, record.question_id, directory, review_files, record.notice);
             this.store.db.prepare(`update ${requests} set record_json=? where question_id=?`).run(JSON.stringify(record), record.question_id);
         }
         this.notify(record, "question.requested", { title: record.title });
@@ -108,6 +115,9 @@ export class UserQuestions {
         return this.store.immediateTransaction(() => {
             const request = this.get(id);
             const answers = userQuestionAnswersSchema.parse(input);
+            if (request.notice && (answers.reply?.text || answers.reply?.option_ids[0] !== "seen")) {
+                throw new ControllerError("A delivery only accepts acknowledgment with option_id 'seen'.", "tool_error");
+            }
             if (Object.keys(answers).length !== request.questions.length || Object.keys(answers).some(key => !request.questions.some(item => item.id === key)))
                 throw new ControllerError("Answer every question in this request, without extra fields.", "tool_error");
             const canonical = {};

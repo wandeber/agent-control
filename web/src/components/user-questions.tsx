@@ -1,12 +1,25 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, Inbox, MessageCircleQuestion } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, FileText, Inbox, Link2, MessageCircleQuestion, Package } from "lucide-react";
 import { answerUserQuestion, reviewMediaUrl } from "@/lib/api";
 import { useConsoleSelection } from "./console-selection";
 import { useInboxCard, type InboxControl } from "./office-inbox-control";
 import type { NativeQuestionGroup } from "@/lib/activity";
 import type { UserQuestionAnswers, UserQuestionRequest } from "@/lib/types";
+
+// Keep Select All inside the focused piece of content, away from other cards
+// and application chrome. Editable and read-only fields use native selection.
+const selectable = {
+  className: "question-content",
+  tabIndex: 0,
+  onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      window.getSelection()?.selectAllChildren(event.currentTarget);
+    }
+  }
+};
 
 export function QuestionBadge({ count, avatar = false }: { count: number; avatar?: boolean }) {
   if (!count) return null;
@@ -123,16 +136,75 @@ function NativeCard({ group, control }: { group: NativeQuestionGroup; control?: 
       <span title={group.project}>{group.project}</span>
     </div>
     {group.questions.map(({ prompt, options, nativeId }, index) => <section key={nativeId ?? index}>
-      <h3 dir="auto">{prompt ?? "Question pending"}</h3>
+      <h3 dir="auto">{prompt ? <span {...selectable}>{prompt}</span> : "Question pending"}</h3>
       {options?.length ? <ol>{options.map((option, order) => <li key={order}
         data-item-id={nativeId} data-option-id={option.id} data-marked={nativeId && option.id && marked[nativeId] === option.id || undefined}>
         <span aria-hidden="true">{control && nativeId && order < 26 ? String.fromCharCode(65 + order) : order + 1}</span>
-        <div dir="auto">{option.label}{option.description && <small>{option.description}</small>}</div>
+        <div {...selectable} dir="auto">{option.label}{option.description && <small>{option.description}</small>}</div>
       </li>)}</ol> : null}
       {nativeId && marked[nativeId] && <small role="status">Selected locally · Not sent to Codex</small>}
     </section>)}
     <p>Read only · Answer in {client}</p>
   </article>;
+}
+
+function DeliveryText({ text }: { text: string }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [status, setStatus] = useState<"ready" | "copied" | "manual">("ready");
+  const link = /^https?:\/\/\S+$/i.test(text);
+  useEffect(() => {
+    if (status !== "copied") return;
+    const timer = setTimeout(() => setStatus("ready"), 2000);
+    return () => clearTimeout(timer);
+  }, [status]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+    } catch {
+      field.current?.focus();
+      field.current?.select();
+      setStatus("manual");
+    }
+  }
+  return <div className="delivery-text">
+    <div>
+      {link ? <Link2 size={15} aria-hidden="true"/> : <FileText size={15} aria-hidden="true"/>}
+      <span>{link ? "Link" : "Text"}</span>
+      <button type="button" className="delivery-action" onClick={copy} aria-live="polite">
+        {status === "copied" ? <><Check size={14} aria-hidden="true"/>Copied</> : <><Copy size={14} aria-hidden="true"/>Copy</>}
+      </button>
+    </div>
+    <textarea ref={field} readOnly rows={3} dir={link ? "ltr" : "auto"} aria-label={link ? "Delivered link" : "Delivered text"} value={text}/>
+    {status === "manual" && <p role="status">Use the Copy shortcut on the selected text.</p>}
+  </div>;
+}
+
+function DeliveryDownload({ src, name, size }: { src: string; name: string; size: number }) {
+  const [status, setStatus] = useState<"ready" | "loading" | "failed">("ready");
+  async function download() {
+    setStatus("loading");
+    try {
+      // Fetch through the console's origin guard. Never navigate to an attachment.
+      const response = await fetch(src, { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      if (blob.size !== size) throw new Error();
+      const anchor = document.createElement("a");
+      anchor.href = URL.createObjectURL(blob);
+      anchor.download = name;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(anchor.href), 30_000);
+      setStatus("ready");
+    } catch { setStatus("failed"); }
+  }
+  return <div className="delivery-download">
+    <button className="delivery-action" type="button" disabled={status === "loading"} onClick={download} aria-label={`Download ${name}`}>
+      <Download size={15} aria-hidden="true"/>{status === "loading" ? "Downloading…" : "Download"}
+    </button>
+    <span>{size < 1024 ? `${size} B` : size < 1048576 ? `${Math.ceil(size / 1024)} KiB` : `${(size / 1048576).toFixed(1)} MiB`}</span>
+    {status === "failed" && <p className="question-error" role="alert">Could not download this file. Try again.</p>}
+  </div>;
 }
 
 function ReviewMedia({ request, selected, select }: { request: UserQuestionRequest; selected: number; select: (index: number) => void }) {
@@ -142,7 +214,7 @@ function ReviewMedia({ request, selected, select }: { request: UserQuestionReque
   const file = files[selected];
   const src = reviewMediaUrl(request.question_id, file.id);
   const player = { crossOrigin: "anonymous" as const, controls: true, preload: "metadata", "aria-label": file.name, onError: () => setFailedFile(file.id) };
-  return <section className="question-review" aria-label="Files for review">
+  return <section className="question-review" aria-label={request.notice ? "Delivered files" : "Files for review"}>
     <div className="review-files">{files.map((entry, index) => files.length > 1 ?
       <button key={entry.id} type="button" aria-pressed={selected === index} onClick={() => {
         if (selected !== index) { setFailedFile(undefined); select(index); }
@@ -160,7 +232,8 @@ function ReviewMedia({ request, selected, select }: { request: UserQuestionReque
           <img crossOrigin="anonymous" src={src} loading="lazy" alt={file.name}/>
         </dialog>
       </> : file.mime.startsWith("audio/") ? <audio key={file.id} {...player} src={src}/>
-        : <video key={file.id} {...player} playsInline src={src}/>}
+        : file.mime.startsWith("video/") ? <video key={file.id} {...player} playsInline src={src}/> : null}
+    {request.notice && src && <DeliveryDownload key={file.id} src={src} name={file.name} size={file.size}/>}
   </section>;
 }
 
@@ -218,7 +291,7 @@ function QuestionCard({ request, onSelectAgent, onAnswered, showReference = fals
     finally { setSubmitting(false); }
   }}>
     <div className="question-card-owner">
-      <QuestionBadge count={pending ? 1 : 0} />
+      {acknowledgment ? <Package size={16} aria-label="Delivery"/> : <QuestionBadge count={pending ? 1 : 0} />}
       {onSelectAgent ? <button type="button" onClick={() => onSelectAgent(request)} title="Show this agent">{request.agent_title}</button> : <strong>{request.agent_title}</strong>}
       <span title={request.run_title}>{request.run_title}</span>
     </div>
@@ -227,24 +300,29 @@ function QuestionCard({ request, onSelectAgent, onAnswered, showReference = fals
     </code>}</h3>
     {showFiles && request.attachments?.length ? <ReviewMedia request={request} selected={fileIndex} select={setFileIndex}/> : null}
     {acknowledgment ? <>
-      <p className="question-notice" dir="auto">{first.prompt}</p>
-      {current.answers?.reply?.text && <p dir="auto">{current.answers.reply.text}</p>}
-    </> : request.questions.map(item => <fieldset key={item.id} disabled={!pending || submitting}>
-      <legend>{item.prompt}</legend>
+      {first.prompt && <DeliveryText text={first.prompt}/>}
+      {current.answers?.reply?.text && <p {...selectable} dir="auto">{current.answers.reply.text}</p>}
+    </> : request.questions.map(item => <fieldset key={item.id}>
+      <legend><span {...selectable}>{item.prompt}</span></legend>
       {item.options?.length ? <div className="question-options">{item.options.map((option, order) => <label key={option.id}
         data-item-id={item.id} data-option-id={option.id}>
         <input type={item.multiple ? "checkbox" : "radio"} name={`${request.question_id}:${item.id}`} value={option.id}
-          checked={displayed[item.id]?.option_ids.includes(option.id) ?? false}
+          disabled={!pending || submitting} checked={displayed[item.id]?.option_ids.includes(option.id) ?? false}
           onChange={event => update(item.id, { option_ids: item.multiple
             ? event.target.checked ? [...(answers[item.id]?.option_ids ?? []), option.id] : (answers[item.id]?.option_ids ?? []).filter(id => id !== option.id)
             : [option.id] })} />
-        <span>{showReference && <b aria-hidden="true">{String.fromCharCode(65 + order)}</b>}<span>{option.label}</span>{option.description ? <small>{option.description}</small> : null}</span>
+        <span>{showReference && <b aria-hidden="true">{String.fromCharCode(65 + order)}</b>}<span {...selectable} onClick={event => {
+          // WebKit can forward a drag on the label to the radio or checkbox.
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) event.preventDefault();
+        }}>{option.label}{option.description ? <small>{option.description}</small> : null}</span></span>
       </label>)}</div> : null}
-      <textarea rows={2} maxLength={8000} aria-label={`Written answer: ${item.prompt}`} placeholder={item.options ? "Or write your own answer…" : "Your answer…"}
+      {pending ? <textarea rows={2} disabled={submitting} maxLength={8000} aria-label={`Written answer: ${item.prompt}`} placeholder={item.options ? "Or write your own answer…" : "Your answer…"}
         value={displayed[item.id]?.text ?? ""} onChange={event => update(item.id, { text: event.target.value })} />
+        : displayed[item.id]?.text && <p {...selectable} dir="auto">{displayed[item.id].text}</p>}
     </fieldset>)}
     {error ? <p role="alert" className="question-error">{error}</p> : null}
-    <footer>{pending ? <button className="question-submit" type="submit" disabled={!complete || submitting}>{submitting ? "Sending…" : acknowledgment?.label ?? "Send answer"}</button>
-      : <span className="question-answered"><Check className="size-3.5" />{current.state === "answered" ? "Answer saved" : "Question cancelled"}</span>}</footer>
+    <footer>{pending ? <button className="question-submit" type="submit" disabled={!complete || submitting}>{submitting ? "Sending…" : acknowledgment ? "Accept" : "Send answer"}</button>
+      : <span className="question-answered"><Check className="size-3.5" />{current.state === "answered" ? acknowledgment ? "Accepted" : "Answer saved" : "Cancelled"}</span>}</footer>
   </form>;
 }
