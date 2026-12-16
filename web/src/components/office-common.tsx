@@ -62,7 +62,7 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
         const status = offline ? "unavailable" : signals[source];
         if (source === "control" && !members.some(m => m.session?.source === "control")) return null;
         return <span key={source} data-online={status !== "unavailable"} title={sourceNames[source] + " · " + status}>
-          <i/>{sourceNames[source]}{status === "unavailable" && " offline"}
+          <i aria-hidden="true"/>{sourceNames[source]}{status === "unavailable" && <span className="sr-only"> offline</span>}
         </span>;
       })}
     </div>

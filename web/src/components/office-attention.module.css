@@ -31,7 +31,9 @@
   --line: #44445b;
   --muted: #b6b5c9;
   --raised: #323248;
-  position: static;
+  --answer-bar-height: max(68px, 4.25rem);
+  position: relative;
+  inset: auto;
   transform: none;
   width: var(--inbox-width);
   height: 100%;
@@ -81,7 +83,12 @@
   flex: 1;
   padding: 18px;
   scrollbar-color: #56556a var(--panel-solid);
-  scroll-padding-bottom: 70px;
+}
+
+/* Other pages keep their forms mounted. Only the visible action needs space. */
+.panel :global(.question-inbox-body):has(> :not([hidden]) :global(.question-submit)) {
+  padding-bottom: calc(var(--answer-bar-height) + 12px);
+  scroll-padding-bottom: calc(var(--answer-bar-height) + 12px);
 }
 
 .panel :global(.question-inbox-empty) {
@@ -151,13 +158,16 @@
   color: var(--muted);
 }
 
-.panel :global(.question-card) footer {
-  position: sticky;
-  bottom: -18px;
-  padding: 10px 18px 18px;
-  margin: -6px -18px -18px;
-  background: var(--panel-solid);
-  box-shadow: 0 -7px 8px var(--panel-solid);
+.panel :global(.question-card) footer:has(:global(.question-submit)) {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 1;
+  height: var(--answer-bar-height);
+  align-items: center;
+  padding-inline: 18px;
+  background: #1c1c2ce8;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 -1px #ffffff12, 0 -8px 18px #13131f33;
 }
 
 .panel :global(.question-card) :is(legend, .question-notice) {
@@ -169,6 +179,7 @@
 }
 
 .panel :global(.question-submit) {
+  width: 100%;
   min-height: 35px;
   padding-inline: 14px;
   font-size: 13px;
