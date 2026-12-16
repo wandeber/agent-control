@@ -1,6 +1,6 @@
 "use client";
 
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity, ArrowDown, Box, Check, ChevronDown, ChevronRight, CircleDashed, CirclePause, CircleStop,
   CircleX, Clock3, Folder, History, Layers3, LayoutGrid, MessageSquareText, Pi, SquarePen, Radio, Search, SquareTerminal, Terminal, X
@@ -255,11 +255,17 @@ export function ActivityDetail({ item, onClose, onRun, permissions }: {
 }
 
 export function ActivityConversation({ item, permissions }: { item: ActivityItem; permissions?: PermissionRequest[] }) {
-  const native = useNativeQuestions(!!item.questionPending && item.id.startsWith("codex:"), item.id);
+  const cache = useQueryClient();
+  const codexId = item.id.startsWith("codex:") ? item.id : undefined;
+  const native = useNativeQuestions(!!item.questionPending && !!codexId, codexId);
+  const questionIds = [...new Set([item.agentId, codexId].filter((id): id is string => !!id))];
+  const questionKey = ["agent-questions", item.agentId, codexId, !!item.questionPending];
   const questions = useQuery({
-    queryKey: ["agent-questions", item.agentId, !!item.questionPending], enabled: !!item.agentId, gcTime: 0,
-    queryFn: ({ signal }) => fetchAgentQuestions(item.agentId!, signal), retry: false,
-    refetchInterval: item.questionPending ? 3000 : false
+    queryKey: questionKey, enabled: questionIds.length > 0, gcTime: 0, retry: false,
+    queryFn: async ({ signal }) => (await Promise.all(questionIds.map(id => fetchAgentQuestions(id, signal))))
+      .flat().sort((a, b) => a.created_at.localeCompare(b.created_at)),
+    placeholderData: (previous, query) => query?.queryKey[1] === item.agentId && query?.queryKey[2] === codexId ? previous : undefined,
+    refetchInterval: query => item.questionPending || query.state.data?.some(question => question.state === "pending") ? 3000 : false
   });
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = questions.data?.filter(question => question.state === "pending") ?? [];
@@ -350,7 +356,8 @@ export function ActivityConversation({ item, permissions }: { item: ActivityItem
           <summary>Past questions and reviews ({previous.length})</summary>
           {historyOpen && <QuestionCards requests={previous} />}
         </details>}
-        {(pending.length > 0 || !!native?.length) && <QuestionCards requests={pending} native={native} />}
+        {(pending.length > 0 || !!native?.length) && <QuestionCards requests={pending} native={native}
+          onAnswered={() => { void cache.invalidateQueries({ queryKey: questionKey }); }} />}
         {item.questionPending && !native && !pending.length && !questions.isFetching && !questions.isError &&
           <p className="activity-message-state" role="status">A question is pending in {sourceNames[item.source]}. Open the original session to answer it.</p>}
         {questions.isError && <p role="alert">Could not load questions and reviews.</p>}

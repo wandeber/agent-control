@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ArrowRight, Building, Building2, ChartNoAxesColumn, Check, ChevronDown, CircleStop, CopyPlus, Crown, Folder,
   History, Menu, MessagesSquare, Network, Pencil, MessageCircle, Plus, Radio, SquarePen, SendHorizontal, Users, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { fetchAgentDefinitions } from "@/lib/api";
+import { fetchAgentDefinitions, questionInboxQueryKey } from "@/lib/api";
 import { activityTree, conversationKey, elapsed, stateNames, type ActivityBranch, type ActivityDelivery, type ActivityItem } from "@/lib/activity";
 import { activityProjectId, commonCompanyId, commonOffice, copyCompany, departmentSignal, deskPauseMs, newDepartment, office, officePose, projectFolderName, type Assignment, type Company, type CompanyDraft,
   type Channel, type Department, type OfficeProject, type ThreadSummary, type OfficeState } from "@/lib/office";
@@ -26,6 +26,7 @@ import { AssignDialog, CompanyEditor, OfficeDialog } from "./office-forms";
 import { useOfficePresence } from "./office-presence";
 import { OfficeScene, type SceneMember } from "./office-scene";
 import { OfficeUsage, OfficeUsageBillboard, type OfficeUsageSelection } from "./office-usage";
+import { OfficeAttention } from "./office-attention";
 import type { BrowserOfficeControl } from "./browser-office-control";
 
 type ConversationModal = { kind:"generalChats" } | { kind:"agentChat"; item: ActivityItem } | ({ kind:"channels" } & Channel);
@@ -522,7 +523,11 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
     return () => cancelAnimationFrame(frame);
   });
   const busy = data?.jobs.filter(j => j.status==="running").map(j => j.departmentId) ?? [];
-  useEffect(() => registerRefresh(() => {void cache.invalidateQueries({queryKey:["office"]});void cache.invalidateQueries({queryKey:["activity"]});}),[registerRefresh,cache]);
+  useEffect(() => registerRefresh(() => {
+    void cache.invalidateQueries({queryKey:["office"]});
+    void cache.invalidateQueries({queryKey:["activity"]});
+    void cache.invalidateQueries({queryKey:questionInboxQueryKey});
+  }),[registerRefresh,cache]);
   useEffect(() => setConnection(offline ? "offline" : directory.data ? "live" : "connecting"),[offline,directory.data,setConnection]);
   const notice = replaying ?? recent.at(-1) ?? data?.threads[0];
   const switcher = <div className="office-switch">
@@ -693,6 +698,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
           {createChat}
         </div>}
       </>}
+      <OfficeAttention office={shell}/>
     </header>
     <div className="office-content" ref={stage}>
       {offline && <div role="alert">{directory.error?.message ?? (common ? activity.error?.message : state.error?.message ?? catalog.error?.message) ?? "Office offline"}</div>}

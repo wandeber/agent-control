@@ -62,7 +62,7 @@ body, button, summary {
 
 input, textarea, [contenteditable]:not([contenteditable="false"]),
 .chat-message-content, .chat-activity-body pre, .chat-tools pre,
-.question-cards :is(legend, .question-options span, .native-question [dir="auto"]) {
+.question-cards :is(legend, .question-notice, .question-options span, .native-question [dir="auto"]) {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1886,6 +1886,7 @@ select {
 .native-question > p { margin-top: 12px; color: var(--chat-soft, var(--muted)); font-size: 11px; }
 .question-card fieldset { min-width: 0; margin: 0 0 12px; }
 .question-card legend { float: none; width: 100%; padding: 0; margin-bottom: 8px; font-size: 12px; line-height: 1.5; }
+.question-notice { margin-bottom: 12px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
 .question-options { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }
 .question-options label { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; cursor: pointer; }
 .question-options label:has(input:checked) { border-color: #14b8a6; background: color-mix(in srgb, #14b8a6 12%, var(--panel-solid)); }

@@ -481,6 +481,22 @@ export function reviewMediaUrl(questionId: string, id: string) {
   return `${controlApiBase()}/api/control/questions/${encodeURIComponent(questionId)}/media/${encodeURIComponent(id)}`;
 }
 
+export const questionInboxQueryKey = ["question-inbox"] as const;
+
+export function useQuestionInbox() {
+  return useQuery({
+    queryKey: questionInboxQueryKey, enabled: !shouldTryMcpApp(), gcTime: 0, retry: false,
+    refetchInterval: 2500, refetchOnWindowFocus: "always", networkMode: "always",
+    queryFn: async ({ signal }): Promise<{ questions: UserQuestionRequest[]; native: NativeQuestionGroup[] }> => {
+      const response = await fetch(`${controlApiBase()}/api/control/questions/inbox`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), cache: "no-store"
+      });
+      if (!response.ok) throw new Error("Could not refresh the attention inbox.");
+      return response.json();
+    }
+  });
+}
+
 export function useNativeQuestions(enabled = true, activityId?: string) {
   const active = enabled && !shouldTryMcpApp();
   const query = useQuery({

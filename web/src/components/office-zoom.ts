@@ -97,7 +97,7 @@ export function useOfficeZoom(id: string | undefined, count: number, paused: boo
     if (!scene || paused) return;
     const keys = (event: KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented || event.repeat) return;
-      if ((event.target as Element)?.closest?.("input,textarea,select,[contenteditable=true],.office-popover,dialog")) return;
+      if ((event.target as Element)?.closest?.("input,textarea,select,[contenteditable=true],.office-popover,.question-inbox,dialog")) return;
       if (event.key === "-" || event.key === "+" || event.key === "=") {
         event.preventDefault();
         zoom(event.key === "-");
