@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, MessageCircleQuestion } from "lucide-react";
+import { Expand, X, Check, ChevronDown, ChevronLeft, ChevronRight, Inbox, MessageCircleQuestion } from "lucide-react";
 import { answerUserQuestion, reviewMediaUrl } from "@/lib/api";
 import { useConsoleSelection } from "./console-selection";
 import type { NativeQuestionGroup } from "@/lib/activity";
@@ -23,7 +23,7 @@ export function QuestionInbox({ requests, native = [], expanded, onExpandedChang
   onExpandedChange: (expanded: boolean) => void;
   onSelectAgent?: (request: UserQuestionRequest) => void;
   onAnswered?: (question: UserQuestionRequest) => void;
-  officePanel?: { id: string; className: string; stale: boolean };
+  officePanel?: { id: string; className: string; stale: boolean; loading?: boolean };
 }) {
   const pending = [
     ...requests.filter(request => request.state === "pending"),
@@ -57,23 +57,28 @@ export function QuestionInbox({ requests, native = [], expanded, onExpandedChang
     }
     previousIds.current = next;
   }, [pendingIds, onExpandedChange, inOffice, native, selectedId, requests]);
-  if (!pending.length) return null;
+  if (!pending.length && !inOffice) return null;
   return <aside id={officePanel?.id} className={officePanel ? `question-inbox ${officePanel.className}` : "question-inbox"}
     hidden={!expanded} aria-label="Questions from your agents">
     <header className="question-inbox-heading">
-      <MessageCircleQuestion className="size-4" aria-hidden="true" /><h2>Questions for you</h2>
+      {inOffice ? <><Inbox size={17} aria-hidden="true" /><h2>Inbox</h2></>
+        : <><MessageCircleQuestion className="size-4" aria-hidden="true" /><h2>Questions for you</h2></>}
       {(!inOffice || pending.length > 1) && <nav className="question-inbox-pagination" aria-label="Question navigation">
         <button type="button" aria-label="Previous question" title="Previous question" disabled={page === 0} onClick={() => setCursor({ id: pending[page - 1].question_id, index: page - 1 })}><ChevronLeft className="size-3.5" /></button>
         <span aria-label={`Question ${page + 1} of ${pending.length}`}>{page + 1} / {pending.length}</span>
         <button type="button" aria-label="Next question" title="Next question" disabled={page === pending.length - 1} onClick={() => setCursor({ id: pending[page + 1].question_id, index: page + 1 })}><ChevronRight className="size-3.5" /></button>
       </nav>}
-      <button type="button" aria-label="Collapse questions" title="Collapse questions" aria-expanded={expanded} onClick={() => onExpandedChange(false)}>
-        {inOffice ? <X className="size-4" aria-hidden="true" /> : <ChevronDown className="size-4" aria-hidden="true" />}
-      </button>
+      {!inOffice && <button type="button" aria-label="Collapse questions" title="Collapse questions" aria-expanded={expanded} onClick={() => onExpandedChange(false)}>
+        <ChevronDown className="size-4" aria-hidden="true" />
+      </button>}
     </header>
-    {inOffice ? officePanel?.stale && <p className="question-inbox-connection" role="status">Showing requests from the last successful refresh.</p>
+    {inOffice ? officePanel?.stale && pending.length > 0 && <p className="question-inbox-connection" role="status">Showing requests from the last successful refresh.</p>
       : <p className="sr-only" role="status">{pending.map(request => `${request.agent_title} has a question`).join(". ")}</p>}
     <div ref={body} className="question-inbox-body" hidden={!expanded}>
+      {!pending.length && <p className="question-inbox-empty" role="status">
+        <Inbox size={32} strokeWidth={1.5} aria-hidden="true" />
+        {officePanel?.loading ? "Checking your inbox…" : officePanel?.stale ? "Could not refresh your inbox." : "No pending requests"}
+      </p>}
       {/* Keep each form mounted so paging and live updates preserve unfinished answers. */}
       {pending.map((request, index) => <div key={request.question_id} hidden={index !== page}>
         {"group" in request ? <NativeCard group={request.group} /> :

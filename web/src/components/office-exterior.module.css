@@ -71,7 +71,7 @@
   pointer-events: none;
 }
 .signTrack button { pointer-events: auto; }
-@media (width < 820px) {
+@container office-scene (width < 720px) {
   /* The two posts reach the cornice. The lit panel clears the skyline. */
   .signTrack {
     grid-area: 1 / 1;
@@ -80,7 +80,7 @@
     margin: 8px 8% 0 0;
   }
 }
-@media (min-width: 820px) {
+@container office-scene (min-width: 720px) {
   .interior, .tower { grid-template-columns: minmax(0, 1fr) 0; }
   .tower {
     --face-width: min(calc(100% - var(--side-sign) - 16px), max(312px, calc(var(--columns) * var(--unit) + 52px)));
@@ -287,12 +287,12 @@
     linear-gradient(#998094 0 3px,#705974 3px 9px,#453952 9px 13px,#211d30 13px);
   box-shadow:0 4px 0 2px #1c1b2b;
 }
-@media (max-width:950px) {
+@container office-scene (max-width:950px) {
   .tower { --columns:min(4, var(--bays)); --level:clamp(82px, 13dvh, 114px); }
   .tower[data-tall=true] { --level:clamp(76px, 11.6dvh, 105px); }
   .plaque { font-size:13px; padding-inline:5px; }
 }
-@media (max-width:595px) {
+@container office-scene (max-width:595px) {
   .tower { --columns:min(3, var(--bays)); --level:clamp(74px,9dvh,96px); }
   .tower[data-tall=true] { --level:clamp(63px, 7.7dvh, 85px); }
   .tower :global(.office-roof) { height:38px; }
@@ -304,7 +304,7 @@
   .lobby { height:60px; }
   .entrance { width:175px; }
 }
-@media (max-width:319px) { .tower { --columns:min(2, var(--bays)); } }
+@container office-scene (max-width:319px) { .tower { --columns:min(2, var(--bays)); } }
 @media (prefers-reduced-motion:reduce) {
   .window::before { transition:none; }
   .typist,.hand { animation:none; }

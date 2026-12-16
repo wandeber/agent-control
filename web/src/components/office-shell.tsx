@@ -639,9 +639,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
       {usage}
     </div> : <>
     <City/>
-    <header className="office-hud" data-tauri-drag-region={
-      desktop?.mode === "main" && window.__AGENT_CONTROL_PLATFORM__ === "macos" ? "" : undefined
-    }>
+    <OfficeAttention draggable={desktop?.mode === "main" && window.__AGENT_CONTROL_PLATFORM__ === "macos"}>
       {navigation && <MenuButton label="Agent Control" trigger={<Menu size={20}/>} className="office-menu office-navigation" panelClassName="office-popover">
         {navigation}
       </MenuButton>}
@@ -698,8 +696,8 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
           {createChat}
         </div>}
       </>}
-      <OfficeAttention office={shell}/>
-    </header>
+    </OfficeAttention>
+    <div className="office-scene">
     <div className="office-content" ref={stage}>
       {offline && <div role="alert">{directory.error?.message ?? (common ? activity.error?.message : state.error?.message ?? catalog.error?.message) ?? "Office offline"}</div>}
       {!offline && (!directory.data || (common ? !activity.data : !catalog.data || !company)) && <p role="status">Opening offices…</p>}
@@ -755,6 +753,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
       {conversationDetail}
       {modal?.kind==="edit" && catalog.data && <CompanyEditor initial={modal.draft} title={modal.title} startAt={modal.startAt} catalog={catalog.data} onSaved={saved} onClose={close}/>}
       {usage}
+    </div>
     </div>
     </>}
   </main>;

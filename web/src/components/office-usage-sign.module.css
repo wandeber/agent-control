@@ -149,7 +149,7 @@
 .billboard:hover .brand { background-color: #945071; }
 :global(html[data-keyboard]) .billboard:focus-visible { outline: 2px solid #fdf2b5; outline-offset: 6px; }
 
-@media (width < 820px) {
+@container office-scene (width < 720px) {
   .mount { width: 100%; padding-block: 4px 32px; }
   .mount::before, .mount::after { width: 9px; bottom: 4px; }
   .billboard { grid-template-columns: minmax(0, 1fr) 15px; min-height: 44px; }
