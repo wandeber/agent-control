@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { agentConversationThreadId, supervisorState } from "../core/agent-conversation-identity.js";
 import { agentRuntimePath } from "../core/paths.js";
 import { activeCodexVoiceThreads } from "../adapters/codex-voice-presence.js";
+import { NativeInbox } from "../core/native-inbox.js";
 import type { AgentRecord } from "../core/types.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import { codexActiveGoalItems, codexActivity } from "./codex.js";
@@ -121,7 +122,7 @@ function mergeManaged(store: SqliteStore, agents: AgentRecord[], items: Map<stri
     const item = items.get(byAgent.get(agentId) ?? "");
     if (!item) continue;
     item.questionPending = true;
-    if (openCodeQuestions.has(agentId)) item.nativeQuestions ??= [{}];
+    if (openCodeQuestions.has(agentId) && !item.nativeQuestions?.length) item.nativeQuestions = [{}];
   }
   for (const { agent_id } of activeGoals) {
     const item = items.get(byAgent.get(agent_id) ?? "");
@@ -186,7 +187,16 @@ export class ActivityMonitor {
   private inFlight = new Map<boolean, Promise<ActivitySnapshot>>();
   private recentSnapshot?: ActivitySnapshot;
 
-  constructor(private store: SqliteStore) {}
+  private nativeInbox: NativeInbox;
+
+  constructor(private store: SqliteStore) {
+    this.nativeInbox = new NativeInbox(store);
+  }
+
+  private recordedNativeIds(items: Iterable<Observation>) {
+    const ids = [...items].flatMap(item => item.nativeQuestions?.flatMap(question => question.nativeId ?? []) ?? []);
+    return this.nativeInbox.recordedIds(ids);
+  }
 
   snapshot(all = false): Promise<ActivitySnapshot> {
     const running = this.inFlight.get(all);
@@ -219,10 +229,12 @@ export class ActivityMonitor {
     // scan without delaying replies, which always come straight from SQLite.
     const recent = this.recentSnapshot;
     const snapshot = maxAgeMs && recent && Date.now() - recent.observedAt < maxAgeMs ? recent : await this.snapshot();
+    const observed = this.observed.get(false);
+    const recorded = this.recordedNativeIds(observed?.values() ?? []);
     const result: NativeQuestionGroup[] = [];
     for (const { id, agentId, source, name, project, questionPending } of snapshot.items) {
       if (!questionPending || (activityId && id !== activityId) || (source !== "codex" && source !== "codex-cli" && source !== "openchamber")) continue;
-      const questions = this.observed.get(false)?.get(id)?.nativeQuestions;
+      const questions = observed?.get(id)?.nativeQuestions?.filter(question => !question.nativeId || !recorded.has(question.nativeId));
       if (questions?.length) result.push({ activityId: id, agentId, source, name, project, questions });
     }
     return result;
@@ -265,7 +277,14 @@ export class ActivityMonitor {
       sources.openchamber = result.signal;
       deliveries.push(...result.deliveries);
     }
-    mergeManaged(this.store, agents, items, voice, await openCodeQuestions, now, since);
+    const openCodePending = await openCodeQuestions;
+    const recorded = this.recordedNativeIds(items.values());
+    for (const item of items.values()) {
+      if (!item.nativeQuestions?.length) continue;
+      item.nativeQuestions = item.nativeQuestions.filter(question => !question.nativeId || !recorded.has(question.nativeId));
+      if (!item.nativeQuestions.length) delete item.questionPending;
+    }
+    mergeManaged(this.store, agents, items, voice, openCodePending, now, since);
     for (const id of inbox) {
       const item = items.get(id);
       if (item) item.questionPending = true;

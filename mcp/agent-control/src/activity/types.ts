@@ -2,10 +2,11 @@ export type ActivitySource = "codex" | "codex-cli" | "pi" | "openchamber" | "con
 export type ActivityState = "working" | "waiting" | "queued" | "completed" | "stopped" | "failed" | "unknown";
 export type SourceSignal = "connected" | "local" | "unavailable";
 
-// These are display-only. They never carry an answer capability or a worker request ID.
+// An opaque ID permits a local record for the exact question, never a native reply.
 export interface NativeQuestion {
+  nativeId?: string;
   prompt?: string;
-  options?: { label: string; description?: string }[];
+  options?: { id?: string; label: string; description?: string }[];
 }
 
 export interface NativeQuestionGroup {
