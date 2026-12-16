@@ -33,7 +33,7 @@ it("shows native choices in the inbox and chat without adding a second answer fo
 });
 it("shows voice references and presents a notice as a single acknowledgment", () => {
   const notice = {
-    ...question("Mira"), question_id: "inbox_abcdef12345678901234", title: "Ready to review",
+    ...question("Mira"), question_id: "inbox_abcdef12345678901234", notice: true, title: "Ready to review",
     questions: [{ id: "reply", prompt: "The final cut is ready.", options: [{ id: "seen", label: "Got it" }] }]
   };
   const html = renderToStaticMarkup(<ConsoleSelectionProvider><QuestionInbox

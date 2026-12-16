@@ -484,10 +484,10 @@ export function reviewMediaUrl(questionId: string, id: string) {
 export const questionInboxQueryKey = ["question-inbox"] as const;
 
 export function useQuestionInbox() {
-  return useQuery({
+  return useQuery<{ questions: UserQuestionRequest[]; native: NativeQuestionGroup[] }>({
     queryKey: questionInboxQueryKey, enabled: !shouldTryMcpApp(), gcTime: 0, retry: false,
-    refetchInterval: 2500, refetchOnWindowFocus: "always", networkMode: "always",
-    queryFn: async ({ signal }): Promise<{ questions: UserQuestionRequest[]; native: NativeQuestionGroup[] }> => {
+    refetchInterval: query => query.state.data?.questions.length ? 1000 : 2500, refetchOnWindowFocus: "always", networkMode: "always",
+    queryFn: async ({ signal }) => {
       const response = await fetch(`${controlApiBase()}/api/control/questions/inbox`, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), cache: "no-store"
       });

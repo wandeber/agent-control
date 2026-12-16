@@ -257,7 +257,7 @@ export function ActivityDetail({ item, onClose, onRun, permissions }: {
 export function ActivityConversation({ item, permissions }: { item: ActivityItem; permissions?: PermissionRequest[] }) {
   const cache = useQueryClient();
   const codexId = item.id.startsWith("codex:") ? item.id : undefined;
-  const native = useNativeQuestions(!!item.questionPending && !!codexId, codexId);
+  const native = useNativeQuestions(!!item.questionPending && (!!codexId || item.source === "openchamber"), item.id);
   const questionIds = [...new Set([item.agentId, codexId].filter((id): id is string => !!id))];
   const questionKey = ["agent-questions", item.agentId, codexId, !!item.questionPending];
   const questions = useQuery({

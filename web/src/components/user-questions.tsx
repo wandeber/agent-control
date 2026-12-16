@@ -44,11 +44,19 @@ export function QuestionInbox({ requests, native = [], expanded, onExpandedChang
   const previousIds = useRef(new Set<string>());
   const pendingIds = JSON.stringify(pending.map(request => request.question_id));
   useEffect(() => {
-    if (inOffice) return;
     const next = new Set<string>(JSON.parse(pendingIds));
-    if ([...next].some(id => !previousIds.current.has(id))) onExpandedChange(true);
+    const arriving = [...next].filter(id => !previousIds.current.has(id));
+    if (arriving.length) {
+      onExpandedChange(true);
+      // A waiting native notice must not hide a new actionable request from
+      // someone using voice. Keep a request being edited in the foreground.
+      if (inOffice && native.some(group => group.activityId === selectedId)) {
+        const first = requests.find(request => arriving.includes(request.question_id));
+        if (first) setCursor({ id: first.question_id, index: 0 });
+      }
+    }
     previousIds.current = next;
-  }, [pendingIds, onExpandedChange, inOffice]);
+  }, [pendingIds, onExpandedChange, inOffice, native, selectedId, requests]);
   if (!pending.length) return null;
   return <aside id={officePanel?.id} className={officePanel ? `question-inbox ${officePanel.className}` : "question-inbox"}
     hidden={!expanded} aria-label="Questions from your agents">
@@ -88,7 +96,7 @@ export function QuestionCards({ requests, native, onSelectAgent, onAnswered }: {
 }
 
 function NativeCard({ group }: { group: NativeQuestionGroup }) {
-  const client = group.source === "codex-cli" ? "Codex CLI" : "Codex Desktop";
+  const client = { "codex-cli": "Codex CLI", codex: "Codex Desktop", openchamber: "OpenChamber / OpenCode" }[group.source];
   return <article className="question-card native-question" aria-label={`Pending question in ${client}`}>
     <div className="question-card-owner">
       <QuestionBadge count={1}/><strong>{group.name}</strong>
@@ -151,7 +159,7 @@ function QuestionCard({ request, onSelectAgent, onAnswered, showReference = fals
   const pending = current.state === "pending";
   const displayed = pending ? answers : current.answers ?? {};
   const first = request.questions[0];
-  const acknowledgment = request.question_id.startsWith("inbox_") && request.questions.length === 1 && first.id === "reply" &&
+  const acknowledgment = request.notice && request.questions.length === 1 && first.id === "reply" &&
     first.options?.length === 1 && first.options[0].id === "seen" ? first.options[0] : null;
   const complete = Boolean(acknowledgment) || request.questions.every(item => (answers[item.id]?.option_ids.length ?? 0) > 0 || Boolean(answers[item.id]?.text.trim()));
   const update = (id: string, patch: Partial<UserQuestionAnswers[string]>) => setAnswers(previous => ({ ...previous, [id]: { ...(previous[id] ?? { option_ids: [], text: "" }), ...patch } }));
@@ -179,7 +187,10 @@ function QuestionCard({ request, onSelectAgent, onAnswered, showReference = fals
       #{request.question_id.replace(/^(question|inbox)_/, "").slice(0, 6).toUpperCase()}
     </code>}</h3>
     {showFiles && request.attachments?.length ? <ReviewMedia request={request}/> : null}
-    {acknowledgment ? <p className="question-notice" dir="auto">{first.prompt}</p> : request.questions.map(item => <fieldset key={item.id} disabled={!pending || submitting}>
+    {acknowledgment ? <>
+      <p className="question-notice" dir="auto">{first.prompt}</p>
+      {current.answers?.reply?.text && <p dir="auto">{current.answers.reply.text}</p>}
+    </> : request.questions.map(item => <fieldset key={item.id} disabled={!pending || submitting}>
       <legend>{item.prompt}</legend>
       {item.options?.length ? <div className="question-options">{item.options.map(option => <label key={option.id}>
         <input type={item.multiple ? "checkbox" : "radio"} name={`${request.question_id}:${item.id}`} value={option.id}
