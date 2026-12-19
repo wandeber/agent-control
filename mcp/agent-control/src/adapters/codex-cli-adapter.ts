@@ -1,3 +1,4 @@
+import type { QuotaContinuation } from "../usage/codex-recovery.js";
 import { requireCodexExecutable } from "../core/executables.js";
 import { executionHarness } from "../core/harnesses.js";
 import { toolActivity } from "../core/tool-activity.js";
@@ -8,7 +9,8 @@ import { PermissionRequests } from "../core/permission-requests.js";
 import { readInteractiveProfile } from "./codex-interactive-profile.js";
 import { parse as parseToml } from "smol-toml";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
+import { serviceCodexHome } from "../usage/codex-cli-profiles.js";
+import { verifyCodexAccount, type CodexAccountBinding } from "./codex-account.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -22,7 +24,7 @@ import {
   type CompiledAgentConfiguration
 } from "../core/agent-definition-inventory.js";
 
-interface Data { dir: string; cwd: string; profile?: string; model?: string; model_provider?: string; model_provider_override?: string; sandbox: string; reasoning_effort?: string; profile_hash?: string; executable?: string; resolved_model?: string; logFile?: string; access_agent_id?: string; access_db_path?: string; approval_policy?: "on-request"; snapshot_hash?: string; definition_id?: string; definition_name?: string; flow_instance_id?: string; step_instance_id?: string; flow_writable_root?: string; }
+interface Data { codex_account?: CodexAccountBinding; dir: string; cwd: string; profile?: string; model?: string; model_provider?: string; model_provider_override?: string; sandbox: string; reasoning_effort?: string; profile_hash?: string; executable?: string; resolved_model?: string; logFile?: string; access_agent_id?: string; access_db_path?: string; approval_policy?: "on-request"; snapshot_hash?: string; definition_id?: string; definition_name?: string; flow_instance_id?: string; step_instance_id?: string; flow_writable_root?: string; }
 const unsupported = (message: string) => new ControllerError(message, "unsupported_operation");
 function configuredAgent(value: unknown): CompiledAgentConfiguration | undefined {
   if (value === undefined) return undefined;
@@ -57,7 +59,7 @@ export class CodexCliAdapter implements AgentAdapter {
   validateInteractiveAccess(handle: AgentHandle): void {
     const data = handle.data as unknown as Data;
     if (data.profile && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(data.profile)) throw unsupported("Invalid persisted Codex profile name.");
-    readInteractiveProfile(data.profile ? join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), `${data.profile}.config.toml`) : undefined, data.profile_hash);
+    readInteractiveProfile(data.profile ? join(data.codex_account?.home ?? serviceCodexHome(), `${data.profile}.config.toml`) : undefined, data.profile_hash);
   }
   async start(input: StartAgentInput): Promise<AgentHandle> {
     const flowId = input.metadata?.flow_instance_id;
@@ -89,7 +91,10 @@ export class CodexCliAdapter implements AgentAdapter {
     const sandbox = input.metadata?.sandbox ?? "workspace";
     if (!["workspace", "read_only"].includes(String(sandbox))) throw unsupported("codex-cli sandbox must be read_only or workspace.");
     if (configured && profile) throw unsupported("Configured agents cannot also select a mutable Codex profile.");
-    const data: Data = { dir: join(agentRuntimeDir(input.agent.run_id, input.agent.agent_id), "codex-cli"), cwd: input.agent.repo_dir ?? process.cwd(), profile: profile as string | undefined,
+    const account = input.metadata?.codex_account;
+    if (account !== undefined && (typeof account !== "string" || configured)) throw unsupported("Choose a local account ID for an ad hoc Codex CLI worker.");
+    const binding = typeof account === "string" ? await verifyCodexAccount(account) : undefined;
+    const data: Data = { ...(binding ? { codex_account: binding } : {}), dir: join(agentRuntimeDir(input.agent.run_id, input.agent.agent_id), "codex-cli"), cwd: input.agent.repo_dir ?? process.cwd(), profile: profile as string | undefined,
       model: configured?.model ?? input.model ?? input.agent.model ?? undefined, sandbox: sandbox === "read_only" ? "read-only" : "workspace-write", reasoning_effort: input.metadata?.reasoning_effort as string | undefined };
     if (flow) {
       data.flow_instance_id = flowId as string;
@@ -98,11 +103,12 @@ export class CodexCliAdapter implements AgentAdapter {
     }
     mkdirSync(data.dir, { recursive: true, mode: 0o700 });
     if (existsSync(join(data.dir, "state.json"))) throw unsupported("This CLI worker already has an execution; continue its existing session instead.");
-    if (data.profile) data.profile_hash = this.profileHash(data.profile);
+    if (data.profile) data.profile_hash = this.profileHash(data.profile, data.codex_account?.home);
     // Presentation only: never turn the profile's model into a CLI override.
-    const identity = this.profileIdentity(data.profile);
+    const identity = this.profileIdentity(data.profile, binding?.home);
     data.resolved_model = configured?.model ?? data.model ?? identity.model;
     data.model_provider = configured?.model_provider ?? (modelProvider as string | undefined) ?? identity.provider;
+    if (binding && data.model_provider !== "openai") throw unsupported("A Codex account requires the OpenAI provider.");
     if (!configured && typeof modelProvider === "string") data.model_provider_override = modelProvider;
     data.reasoning_effort = configured?.reasoning_effort ?? data.reasoning_effort;
     data.logFile = join(data.dir, "stderr.log");
@@ -134,6 +140,7 @@ export class CodexCliAdapter implements AgentAdapter {
     if (input.server || input.metadata?.configured_agent !== undefined ||
         (input.model !== undefined && input.model !== (previous.model ?? previous.resolved_model)) ||
         (input.metadata?.model_provider !== undefined && input.metadata.model_provider !== previous.model_provider) ||
+        (input.metadata?.codex_account !== undefined && input.metadata.codex_account !== previous.codex_account?.id) ||
         (input.metadata?.profile !== undefined && input.metadata.profile !== previous.profile) ||
         (input.metadata?.reasoning_effort !== undefined && input.metadata.reasoning_effort !== previous.reasoning_effort) ||
         (input.metadata?.approval_policy !== undefined && input.metadata.approval_policy !== previous.approval_policy)) {
@@ -148,8 +155,7 @@ export class CodexCliAdapter implements AgentAdapter {
     await this.launch(data, input.prompt ?? "", false, input.agentToken, input.attachments ?? [], true);
     return { backend: this.kind, id: input.agent.agent_id, data: { ...data } };
   }
-  private profileIdentity(profile?: string): { model?: string; provider?: string } {
-    const home = process.env.CODEX_HOME ?? join(homedir(), ".codex");
+  private profileIdentity(profile?: string, home = serviceCodexHome()): { model?: string; provider?: string } {
     const read = (path: string) => {
       try { return parseToml(readFileSync(path, "utf8")); } catch { return {}; }
     };
@@ -161,20 +167,20 @@ export class CodexCliAdapter implements AgentAdapter {
     return { model: typeof model === "string" && model.trim() ? model : undefined,
       provider: typeof provider === "string" && provider.trim() ? provider : undefined };
   }
-  private profileHash(profile: string): string {
-    const path = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), `${profile}.config.toml`);
+  private profileHash(profile: string, home = serviceCodexHome()): string {
+    const path = join(home, `${profile}.config.toml`);
     if (!existsSync(path)) throw unsupported("A persisted Codex profile file is required for managed CLI continuity.");
     return createHash("sha256").update(readFileSync(path)).digest("hex");
   }
-  private async launch(data: Data, prompt: string, initial: boolean, agentToken?: string, attachments: string[] = [], flowStart = false): Promise<string> {
-    if (data.profile && this.profileHash(data.profile) !== data.profile_hash) throw unsupported("Codex profile changed since launch; review its model/provider before continuing.");
+  private async launch(data: Data, prompt: string, initial: boolean, agentToken?: string, attachments: string[] = [], flowStart = false, quotaTurn?: string): Promise<string> {
+    if (data.profile && this.profileHash(data.profile, data.codex_account?.home) !== data.profile_hash) throw unsupported("Codex profile changed since launch; review its model/provider before continuing.");
     const args = ["exec", "--json", "--skip-git-repo-check", "--sandbox", data.sandbox, "-c", 'approval_policy="never"'];
     if (data.flow_writable_root && data.sandbox === "workspace-write") args.push("--add-dir", data.flow_writable_root);
     if (data.profile) args.push("--profile", data.profile);
     if (data.model_provider_override) args.push("-c", `model_provider=${JSON.stringify(data.model_provider_override)}`);
     if (data.model) args.push("--model", data.model);
     if (data.reasoning_effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(data.reasoning_effort)}`);
-    const profilePath = data.profile ? join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), `${data.profile}.config.toml`) : undefined;
+    const profilePath = data.profile ? join(data.codex_account?.home ?? serviceCodexHome(), `${data.profile}.config.toml`) : undefined;
     const snapshotPath = data.snapshot_hash
       ? join(agentRuntimeDirFromData(data), "configured-agent-snapshot.json")
       : undefined;
@@ -186,7 +192,8 @@ export class CodexCliAdapter implements AgentAdapter {
     }
     if (interactiveRequested || (existsSync(join(data.dir, "state.json")) && this.state(data).transport === "app-server")) readInteractiveProfile(profilePath, data.profile_hash);
     if (agentToken) writeFileSync(join(data.dir, "credential"), agentToken, { mode: 0o600 });
-    const job: CliJob = { executable: data.executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex", args, cwd: data.cwd, prompt,
+    if (!initial && data.codex_account) await verifyCodexAccount(data.codex_account.id, data.codex_account);
+    const job: CliJob = { codex_account: data.codex_account, quota_turn: quotaTurn, executable: data.executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex", args, cwd: data.cwd, prompt,
       ...(flowStart ? { idempotency_key: JSON.stringify([data.flow_instance_id, data.step_instance_id]) } : {}),
       ...(profilePath ? { profile_path: profilePath, profile_hash: data.profile_hash } : {}),
       ...(data.access_agent_id && data.access_db_path ? { interactive: { agent_id: data.access_agent_id, db_path: data.access_db_path,
@@ -220,7 +227,9 @@ export class CodexCliAdapter implements AgentAdapter {
   async sendMessageWithReceipt(handle: AgentHandle, message: AgentMessageInput) {
     const data = handle.data as unknown as Data;
     this.state(data); // Reject a stale active supervisor before accepting more work.
-    const messageId = await this.launch(data, message.message, false);
+    const recovery = message.metadata?.quota_recovery as QuotaContinuation | undefined;
+    const job = recovery ? { ...data, codex_account: recovery.account, model: recovery.model, reasoning_effort: recovery.effort } : data;
+    const messageId = await this.launch(job, message.message, false, undefined, [], false, recovery?.turn);
     return { delivered: false as const, queued: true, message_id: messageId, orchestrator_action: null };
   }
   private state(data: Data): CliState {
@@ -243,12 +252,12 @@ export class CodexCliAdapter implements AgentAdapter {
     const data = handle.data as unknown as Data;
     try {
       const state = JSON.parse(readFileSync(join(data.dir, "state.json"), "utf8"));
-      const session = typeof state.thread_id === "string" ? readCodexSession(state.thread_id) : null;
+      const session = typeof state.thread_id === "string" ? readCodexSession(state.thread_id, data.codex_account?.home) : null;
       if (session?.usage) {
         if ((data.resolved_model && session.model !== data.resolved_model) || (data.model_provider && session.modelProvider !== data.model_provider)) return null;
         // The native ledger includes in-progress and interrupted requests too.
         // Interactive app-server completion events contain no CLI usage object.
-        return sessionUsage({ ...handle, data: { thread_id: state.thread_id } });
+        return sessionUsage({ ...handle, data: { codex_account: data.codex_account, thread_id: state.thread_id } });
       }
     } catch { /* Older CLI journals remain a supported, independently measured source. */ }
     const journal = join(data.dir, "events.jsonl");

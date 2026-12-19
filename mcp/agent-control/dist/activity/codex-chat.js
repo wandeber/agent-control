@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { existingCodexControlUrl } from "../adapters/codex-socket.js";
+import { defaultCodexControlSocket, existingCodexControlUrl } from "../adapters/codex-socket.js";
 import { isDeepStrictEqual } from "node:util";
 import { cliQueueState } from "../adapters/attached-cli-bridge.js";
 import { hasRolloutWriter } from "../adapters/cli-writer.js";
-import { codexUsagePaths, isCliSession, readCodexSession } from "../adapters/codex-session.js";
+import { belongsToThread, codexUsagePaths, isCliSession, readCodexSession } from "../adapters/codex-session.js";
 import { CodexAppServerClient } from "../adapters/codex-thread-adapter.js";
 import { ControllerError } from "../core/errors.js";
 import { sameNativePath } from "../core/paths.js";
+import { containsPath } from "../core/portable-resources.js";
 import { record } from "./local.js";
 const sending = new Set();
 const terminal = new Set(["completed", "interrupted", "failed"]);
@@ -15,15 +17,34 @@ const busy = "This Codex thread is busy. Wait for its current turn or submission
 const permissionsChanged = "Codex could not preserve this CLI thread's original permissions. Resume it in Codex CLI.";
 const desktopOwner = "Reply from Codex Desktop. The local app server cannot accept direct input for this thread.";
 const unavailable = "Agent Control could not verify the Codex thread with its local app server.";
+const profileUnavailable = "Continue in the original Codex CLI session. Agent Control could not verify a reply route for this profile.";
+const profileResume = "Open this thread in its Codex CLI profile to reply.";
 function nonempty(value) {
     return typeof value === "string" && value.trim() ? value : undefined;
 }
 function observedTarget(item) {
-    const id = /^codex:([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.exec(item.id)?.[1];
-    if (!id || !item.directory || !isAbsolute(item.directory) || item.parentId || !["codex", "codex-cli"].includes(item.source)) {
+    const owner = item.codexOwner;
+    if (owner && item.source !== "codex-cli") {
+        throw new ControllerError("Open this thread in its original Codex client to reply.", "unsupported_operation");
+    }
+    const id = owner?.threadId ?? /^codex:([^:]+)$/.exec(item.id)?.[1];
+    if (!id || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id) || !item.directory || !isAbsolute(item.directory) ||
+        item.parentId || !["codex", "codex-cli"].includes(item.source)) {
         throw new ControllerError("This observation does not identify a standalone Codex thread.", "unsupported_operation");
     }
-    return { id, cwd: item.directory, cli: item.source === "codex-cli" };
+    return { id, cwd: item.directory, cli: item.source === "codex-cli", owner };
+}
+function matchesOwnedRollout(owner, path) {
+    if (!path || !isAbsolute(path) || !isAbsolute(owner.rolloutPath))
+        return false;
+    try {
+        const actual = realpathSync(path);
+        return containsPath(owner.home, actual) && sameNativePath(actual, realpathSync(owner.rolloutPath)) &&
+            belongsToThread(actual, owner.home, owner.threadId);
+    }
+    catch {
+        return false;
+    }
 }
 function verifiedThread(response, target) {
     const thread = record(record(response)?.thread);
@@ -31,15 +52,23 @@ function verifiedThread(response, target) {
     const source = nonempty(thread?.source);
     const originator = nonempty(thread?.originator);
     const matchingSource = target.cli ? isCliSession({ source, originator }) : /desktop/i.test(originator ?? "") && Boolean(source);
-    if (!thread || thread.id !== target.id || typeof thread.cwd !== "string" || !sameNativePath(thread.cwd, target.cwd) || !provider || !matchingSource || thread.parentThreadId || thread.attachedToThreadId || thread.threadSource === "subagent" || thread.ephemeral === true) {
+    const path = nonempty(thread?.path);
+    if (!thread || thread.id !== target.id || typeof thread.cwd !== "string" || !sameNativePath(thread.cwd, target.cwd) || !provider || !matchingSource ||
+        thread.parentThreadId || thread.attachedToThreadId || thread.threadSource === "subagent" || thread.ephemeral === true ||
+        (target.owner && !matchesOwnedRollout(target.owner, path))) {
         throw new ControllerError("The local app server did not verify this Codex thread's identity and working directory.", "backend_unavailable");
     }
     return { id: target.id, cwd: target.cwd, provider, model: nonempty(thread.model), effort: nonempty(thread.reasoningEffort),
-        path: nonempty(thread.path), status: nonempty(record(thread.status)?.type), direct: thread.canAcceptDirectInput === true };
+        path, status: nonempty(record(thread.status)?.type), direct: thread.canAcceptDirectInput === true };
 }
-async function withClient(action) {
+async function withClient(target, action) {
     // Use the existing local socket explicitly so a read does not start a daemon.
-    const client = new CodexAppServerClient(existingCodexControlUrl());
+    const owner = target.owner;
+    const socket = owner ? realpathSync(defaultCodexControlSocket(owner.home)) : undefined;
+    if (owner && socket && !containsPath(owner.home, socket)) {
+        throw new ControllerError(profileUnavailable, "backend_unavailable");
+    }
+    const client = new CodexAppServerClient(existingCodexControlUrl(socket), undefined, undefined, owner ? ":memory:" : undefined);
     let timeout;
     try {
         return await Promise.race([
@@ -57,7 +86,7 @@ async function withClient(action) {
 async function readThread(client, target) {
     return verifiedThread(await client.requestConnected("thread/read", { threadId: target.id, includeTurns: false }), target);
 }
-function originalPermissions(session) {
+export function originalPermissions(session) {
     const approvalPolicy = session.approvalPolicy;
     const policy = session.sandboxPolicy;
     if (!approvalPolicy || !["never", "on-request", "untrusted"].includes(approvalPolicy) || !policy)
@@ -111,6 +140,9 @@ async function access(client, target, thread) {
         return { ready: false, reason: busy };
     if (thread.status === "idle" && thread.direct)
         return { ready: true };
+    // The resume checks and attached CLI queue are scoped to the service home.
+    if (target.owner)
+        return { ready: false, reason: profileResume };
     if (!target.cli)
         return { ready: false, reason: desktopOwner };
     if (process.platform === "win32" && thread.status === "notLoaded")
@@ -170,9 +202,9 @@ function selection(input, thread, models) {
 export async function codexChatOptions(item) {
     try {
         const target = observedTarget(item);
-        if (sending.has(target.id))
+        if (sending.has(item.id))
             return { models: [], reason: busy };
-        return await withClient(async (client) => {
+        return await withClient(target, async (client) => {
             const thread = await readThread(client, target);
             const available = await access(client, target, thread);
             if (!available.ready)
@@ -183,19 +215,20 @@ export async function codexChatOptions(item) {
         });
     }
     catch (error) {
-        return { models: [], reason: error instanceof ControllerError && error.reason === "unsupported_operation" ? error.message : unavailable };
+        return { models: [], reason: error instanceof ControllerError && error.reason === "unsupported_operation"
+                ? error.message : item.codexOwner ? profileUnavailable : unavailable };
     }
 }
 export async function sendCodexChat(item, input) {
     if (!input.text.trim())
         throw new ControllerError("Enter a message before sending.", "validation");
     const target = observedTarget(item);
-    if (sending.has(target.id))
+    if (sending.has(item.id))
         throw new ControllerError(busy, "backend_unavailable");
-    sending.add(target.id);
+    sending.add(item.id);
     let dispatchAttempted = false;
     try {
-        await withClient(async (client) => {
+        await withClient(target, async (client) => {
             let thread = await readThread(client, target);
             let available = await access(client, target, thread);
             if (!available.ready)
@@ -239,9 +272,11 @@ export async function sendCodexChat(item, input) {
     catch (error) {
         if (dispatchAttempted)
             throw new ControllerError("Codex did not confirm delivery. Check the thread before resending.", "backend_unavailable");
+        if (target.owner)
+            throw new ControllerError(profileUnavailable, "backend_unavailable");
         throw error;
     }
     finally {
-        sending.delete(target.id);
+        sending.delete(item.id);
     }
 }

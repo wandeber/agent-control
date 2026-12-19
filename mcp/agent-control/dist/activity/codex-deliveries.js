@@ -4,7 +4,7 @@ import { DELIVERY_WINDOW_MS } from "./types.js";
 const ACK_WINDOW_MS = 10 * 60_000;
 const MAX_RECENT_ORDINALS = 2_048;
 const delegatedBy = /^<codex_delegation>\s+<source_thread_id>([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})<\/source_thread_id>\s+<input>/i;
-export function codexDeliveries(db, now, knownThreads, recentThreads) {
+export function codexDeliveries(db, now, knownThreads, recentThreads, namespace = "") {
     // Use the thread index to bound projection reads, even on large histories.
     const recent = `thread_id=@thread and rollout_ordinal >= coalesce((
     select max(rollout_ordinal) from thread_items where thread_id=@thread
@@ -45,8 +45,8 @@ export function codexDeliveries(db, now, knownThreads, recentThreads) {
         // internal rollout message. It carries no independently verified sender.
         const directInputs = direct.all({ thread: to, since: now - DELIVERY_WINDOW_MS, until: now });
         for (const row of directInputs)
-            deliveries.push({ id: `codex-input:${to}:${row.item_id}`,
-                to: `codex:${to}`, observedAt: row.created_at_ms });
+            deliveries.push({ id: `codex-input:${namespace}${to}:${row.item_id}`,
+                to: `codex:${namespace}${to}`, observedAt: row.created_at_ms });
         const received = inbound.all({ thread: to, since: now - ACK_WINDOW_MS, until: now });
         for (const row of received) {
             const from = row.header && delegatedBy.exec(row.header)?.[1];
@@ -66,8 +66,8 @@ export function codexDeliveries(db, now, knownThreads, recentThreads) {
             receipts.splice(match, 1);
             if (row.created_at_ms < now - DELIVERY_WINDOW_MS)
                 continue;
-            deliveries.push({ id: `codex-delivery:${to}:${row.item_id}`,
-                from: `codex:${from}`, to: `codex:${to}`, observedAt: row.created_at_ms });
+            deliveries.push({ id: `codex-delivery:${namespace}${to}:${row.item_id}`,
+                from: `codex:${namespace}${from}`, to: `codex:${namespace}${to}`, observedAt: row.created_at_ms });
         }
     }
     return deliveries;

@@ -43,6 +43,15 @@ export interface QuotaWindow {
   percent?: number;
   percentKind?: "used" | "remaining";
   resetsAt?: string;
+  unlimited?: true;
+}
+
+export type QuotaHarness = "codex" | "codex-cli" | "openchamber" | "opencode";
+
+export interface QuotaSource {
+  harness: QuotaHarness;
+  accountLabel?: string;
+  status: UsageCoverage["status"];
 }
 
 export interface QuotaMeter extends UsageCoverage {
@@ -50,6 +59,11 @@ export interface QuotaMeter extends UsageCoverage {
   provider: string;
   providerLabel?: string;
   accountLabel?: string;
+  harness?: QuotaHarness;
+  sources?: QuotaSource[];
+  /** Saved accounts that cannot be matched to the provider-level quota. */
+  unattributedAccounts?: { id: string; label?: string; note?: string }[];
+  activeAccount?: true;
   plan?: string;
   windows: QuotaWindow[];
 }

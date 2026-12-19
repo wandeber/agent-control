@@ -1,3 +1,4 @@
+import { cliEnvironment } from "../usage/codex-cli-profiles.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -532,19 +533,19 @@ function compileOverrides(input) {
     }
     return result;
 }
-async function runtimeModelCatalogs(executable, cwd, config, modelResponse, signal) {
+async function runtimeModelCatalogs(executable, cwd, config, modelResponse, signal, home) {
     const provider = string(config.model_provider) || "openai";
     const modelCatalogs = [{ provider, models: modelResponse }];
     if (provider !== "openai") {
         // A personal default provider must not hide the public Codex agent defaults.
         // Probe that provider in a separate process; keep capability discovery on
         // the user's effective configuration and never rewrite their config.
-        const models = await withAppServer(executable, cwd, ['model_provider="openai"'], client => collectPages(client, "model/list", {}, "data"), signal);
+        const models = await withAppServer(executable, cwd, ['model_provider="openai"'], client => collectPages(client, "model/list", {}, "data"), signal, home);
         modelCatalogs.push({ provider: "openai", models });
     }
     return modelCatalogs;
 }
-function codexModelInventory(config, catalogs) {
+function codexModelInventory(config, catalogs, home) {
     const configuredModels = [];
     const addConfiguredModel = (value) => {
         const model = string(value.model);
@@ -556,7 +557,7 @@ function codexModelInventory(config, catalogs) {
     addConfiguredModel(config);
     for (const profile of Object.values(object(config.profiles)))
         addConfiguredModel(object(profile));
-    for (const profile of configuredProfileModels())
+    for (const profile of configuredProfileModels(home))
         addConfiguredModel(profile);
     const defaultProvider = string(config.model_provider) || "openai";
     const providerConfig = object(config.model_providers);
@@ -588,7 +589,7 @@ function codexModelInventory(config, catalogs) {
 }
 // The composer only needs model discovery. Avoid enumerating plugins, loading
 // application metadata or qualifying configured workers on every chat open.
-export async function readCodexChatCatalog(cwd, executable) {
+export async function readCodexChatCatalog(cwd, executable, home) {
     const binary = executable ? resolveExecutable(executable) : resolveCodexExecutable();
     const signal = AbortSignal.timeout(15_000);
     return withAppServer(binary, cwd, [], async (client) => {
@@ -597,15 +598,15 @@ export async function readCodexChatCatalog(cwd, executable) {
             collectPages(client, "model/list", {}, "data")
         ]);
         const config = object(object(response).config);
-        const catalogs = await runtimeModelCatalogs(binary, cwd, config, models, signal);
-        const { nativeModels } = codexModelInventory(config, catalogs);
+        const catalogs = await runtimeModelCatalogs(binary, cwd, config, models, signal, home);
+        const { nativeModels } = codexModelInventory(config, catalogs, home);
         const provider = string(config.model_provider) || "openai";
         return {
             models: nativeModels.filter(model => model.available && (model.model_provider === provider ||
                 model.model_provider === "openai" || model.model_provider in object(config.model_providers))),
             provider, model: string(config.model), effort: string(config.model_reasoning_effort)
         };
-    }, signal);
+    }, signal, home);
 }
 async function readRuntime(executable, cwd, refresh, signal) {
     return withAppServer(executable, cwd, [], async (client) => {
@@ -944,7 +945,7 @@ async function qualifyRuntime(inventory, cwd, signal) {
         });
     }
 }
-async function withAppServer(executable, cwd, overrides, action, signal) {
+async function withAppServer(executable, cwd, overrides, action, signal, home) {
     const args = [
         "app-server",
         "--listen",
@@ -955,6 +956,7 @@ async function withAppServer(executable, cwd, overrides, action, signal) {
         executable,
         args,
         cwd,
+        ...(home ? { env: cliEnvironment(home) } : {}),
         detached: true
     });
     let timedOut = false;
@@ -1011,8 +1013,7 @@ function executableVersion(executable) {
     }
     return result.stdout.trim() || result.stderr.trim();
 }
-function configuredProfileModels() {
-    const home = process.env.CODEX_HOME ?? join(homedir(), ".codex");
+function configuredProfileModels(home = process.env.CODEX_HOME ?? join(homedir(), ".codex")) {
     try {
         return readdirSync(home)
             .filter((name) => name.endsWith(".config.toml"))

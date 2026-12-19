@@ -2,6 +2,11 @@ export type ActivitySource = "codex" | "codex-cli" | "pi" | "openchamber" | "con
 export type ActivityState = "working" | "waiting" | "queued" | "completed" | "stopped" | "failed" | "unknown";
 export type SourceSignal = "connected" | "local" | "unavailable";
 
+export interface ActivityTask {
+  text: string;
+  status: "pending" | "inProgress" | "completed" | "cancelled" | "unknown";
+}
+
 // An opaque ID permits a local record for the exact question, never a native reply.
 export interface NativeQuestion {
   nativeId?: string;
@@ -22,13 +27,16 @@ export interface ActivityItem {
   id: string;
   parentId?: string;
   source: ActivitySource;
+  codexProfile?: string;
   name: string;
   project: string;
   projectId?: string;
   model?: string;
+  provider?: string;
   state: ActivityState;
   goalActive?: boolean;
   voiceActive?: boolean;
+  tasks?: ActivityTask[];
   /** Async questions can be outstanding while the agent continues working. */
   questionPending?: boolean;
   updatedAt: number;

@@ -41,8 +41,8 @@ export function parseNativeTimeline(text: string): NativeTimeline {
   return { boundaries, partial };
 }
 
-export function readNativeTimeline(threadId: string, baselinePath?: string): NativeTimeline | null {
-  const paths = codexUsagePaths(threadId, baselinePath);
+export function readNativeTimeline(threadId: string, baselinePath?: string, home?: string): NativeTimeline | null {
+  const paths = codexUsagePaths(threadId, baselinePath, home);
   if (!paths.length) return null;
   const records: TimelineBoundary[] = [];
   let partial = false;

@@ -4,11 +4,15 @@ import { agentDefinitionHttp } from "./api";
 export type { ChatHarness, ChatLocation, ChatTarget, ChatReceipt, ChatProject, LocalDictationModel } from "../../../mcp/agent-control/src/activity/chat-types";
 
 const base = "/api/control/chat/";
+export const codexAccounts = (signal: AbortSignal) =>
+  agentDefinitionHttp<{ id: string; label: string }[]>(base + "codex-accounts", { signal, cache: "no-store" });
+
 export const projects = (signal: AbortSignal) =>
   agentDefinitionHttp<ChatProject[]>(base + "projects", { signal, cache: "no-store" });
 
 export function optionKey(target: ChatTarget) {
-  return new URLSearchParams("harness" in target ? { harness: target.harness, directory: target.directory } : target).toString();
+  return new URLSearchParams("harness" in target ? { harness: target.harness, directory: target.directory,
+    ...(target.codexAccount ? { codexAccount: target.codexAccount } : {}) } : target).toString();
 }
 
 export const options = (key: string, signal: AbortSignal) =>

@@ -13,15 +13,36 @@ import { ActivityShell } from "./activity-shell";
 import type { SettingsSection } from "./settings-navigation";
 import { getMcpAppClient, shouldTryMcpApp, subscribeMcpConsoleState } from "@/lib/mcp-app";
 import { useBrowserOfficeControl } from "./browser-office-control";
+import { applyWidgetOperation } from "./office-widget-control";
 import { desktopConversationHash, desktopWindow, readDesktopConversation, type DesktopConversation, type DesktopWindow } from "@/lib/desktop-console";
+import { MailRoom } from "./mail-room";
+import { MailRoomPreview } from "./mail-room-preview";
+import { NotificationWidget } from "./notification-widget";
+import { useMailRoom } from "@/lib/mail-room";
+import { TelegramRoom, TelegramRoomPreview } from "./telegram-room";
+import { useTelegramRoom } from "@/lib/telegram-room";
+import { CalendarRoom, CalendarRoomPreview } from "./calendar-room";
+import { useCalendarRoom } from "@/lib/calendar-room";
+import { TeamsRoom } from "./teams-room";
+import { SystemRoomPreview } from "./system-room";
+import { LiveUpdates } from "./live-updates";
+import { useRelay } from "@/lib/relay";
+import { useTeamsRoom } from "@/lib/teams-room";
 import { DesktopNavigation, isDesktopDestination, type DesktopDestination } from "./desktop-navigation";
+import type { MailConsoleTarget } from "../../../mcp/agent-control/src/office-console-protocol";
 
-type Screen = "office" | "conversations" | "activity" | "usage" | "console" | "subagents" | SettingsSection;
+type Screen = "relay" | "telegram" | "mail" | "calendar" | "teams" | "office" | "conversations" | "activity" | "usage" | "console" | "subagents" | SettingsSection;
 
 export function ScreenRouter() {
   const [screen, setScreen] = useState<Screen | null>(null);
   const [desktop, setDesktop] = useState<DesktopWindow>();
   const [desktopChat, setDesktopChat] = useState<DesktopConversation>();
+  const [desktopMail, setDesktopMail] = useState<MailConsoleTarget>();
+  const mail = useMailRoom(desktop === "main");
+  const telegram = useTelegramRoom(desktop === "main");
+  const calendar = useCalendarRoom(desktop === "main", screen === "calendar");
+  const teams = useTeamsRoom(desktop === "main");
+  const relay = useRelay(desktop === "main", screen === "relay");
   const [sceneRequest, setSceneRequest] = useState<{ outside: boolean }>();
   const finishSceneRequest = useCallback(() => setSceneRequest(undefined), []);
   const lastSettingsSection = useRef<SettingsSection>("agents");
@@ -30,11 +51,39 @@ export function ScreenRouter() {
     setScreen(next);
   }, []);
   const navigate = useCallback((next: Screen) => {
+    setDesktopMail(undefined);
     selectScreen(next);
     try { window.location.hash = `/${next}`; } catch { /* Opaque host. */ }
   }, [selectScreen]);
   const openOffice = useCallback(() => navigate("office"), [navigate]);
-  const browserOffice = useBrowserOfficeControl(screen, openOffice);
+  const openTeams = useCallback(() => navigate("teams"), [navigate]);
+  const openMail = useCallback(() => navigate("mail"), [navigate]);
+  const openMailMessage = useCallback((messageId: string, connectionId: string) => {
+    openMail();
+    setDesktopMail({ messageId, connectionId });
+  }, [openMail]);
+  const browserOffice = useBrowserOfficeControl(screen, openOffice, openMail, action => {
+    if (action.widget === "teams") {
+      if (teams.query.isError || !teams.query.data?.connections.some(connection => connection.status === "ready" || connection.status === "partial")) {
+        throw new Error("Teams has no loaded connection in this desktop.");
+      }
+      return applyWidgetOperation(action, {
+        pending: teams.widgetPending,
+        metadata: message => ({ id: message.id, author: message.author, conversation: message.conversation.name, receivedAt: message.createdAt }),
+        markSeen: teams.markSeen,
+        markAllSeen: teams.markAllSeen,
+      });
+    }
+    if (telegram.query.isError || telegram.query.data?.status !== "connected" || telegram.query.data.unread?.status === "unavailable") {
+      throw new Error("Telegram has no loaded unread messages source in this desktop.");
+    }
+    return applyWidgetOperation(action, {
+      pending: telegram.widgetPending,
+      metadata: message => ({ id: message.id, author: message.author, conversation: message.chatTitle, receivedAt: message.at }),
+      markSeen: telegram.markSeen,
+      markAllSeen: telegram.markAllSeen,
+    });
+  });
   const openDesktopChat = useCallback((target: DesktopConversation) => {
     setDesktopChat(target);
     selectScreen("conversations");
@@ -70,7 +119,8 @@ export function ScreenRouter() {
         selectScreen("conversations");
         return;
       }
-      if (route === "flows" || route === "console" || route === "agents" || route === "subagents") selectScreen(route);
+      if (mode === "main" && (route === "teams" || route === "calendar" || route === "mail" || route === "telegram" || route === "relay")) selectScreen(route);
+      else if (route === "flows" || route === "console" || route === "agents" || route === "subagents") selectScreen(route);
       else if (!shouldTryMcpApp() && (route === "office" || (!hash && !new URLSearchParams(search).has("run_id")))) selectScreen("office");
       else if (!shouldTryMcpApp() && (route === "activity" || route === "usage")) selectScreen(route);
       else selectScreen("subagents");
@@ -124,13 +174,29 @@ export function ScreenRouter() {
     <ConsoleSelectionProvider>
       <div className="agent-control-app" data-screen={screen} data-desktop={desktop}
         data-platform={desktop && window.__AGENT_CONTROL_PLATFORM__}>
-        {desktop === "main" && <DesktopNavigation screen={screen} onNavigate={navigateDesktop} />}
+        {desktop === "main" && <DesktopNavigation screen={screen} onNavigate={navigateDesktop} unreadCounts={{
+          teams: teams.unread.size,
+          mail: mail.query.data?.connections.reduce((n, item) => n + item.messages.filter(message => message.unread).length, 0),
+          telegram: telegram.query.data?.chats.reduce((n, item) => n + item.unread, 0)
+        }} />}
         {!desktop && screen !== "office" && navigation}
         <div className="agent-control-screen">
-          {screen === "usage" ? <OfficeUsage selection={{}} /> : office ? <OfficeShell navigation={!desktop && navigation}
+          {screen === "relay" ? <LiveUpdates relay={relay} onOpen={navigateDesktop}/> :
+           screen === "telegram" ? <TelegramRoom room={telegram} onBack={() => navigateDesktop("building")} /> :
+           screen === "mail" ? <MailRoom room={mail} onBack={() => navigateDesktop("building")}
+             message={desktopMail} intent={browserOffice.mailIntent} finishMail={browserOffice.finishMail} mailReader={browserOffice.mailReader} /> :
+           screen === "calendar" ? <CalendarRoom room={calendar} /> : screen === "teams" ? <TeamsRoom room={teams} onBack={() => navigateDesktop("building")} /> : screen === "usage" ? <OfficeUsage selection={{}} /> : office ? <OfficeShell navigation={!desktop && navigation}
+            widgets={desktop === "main" ? [
+              { id: "calendar", label: "Calendar", minWidth: 1, content: <CalendarRoomPreview room={calendar} onOpen={() => navigate("calendar")}/> },
+              { id: "notifications", label: "Notifications", content: <NotificationWidget telegram={telegram} teams={teams} mail={mail}
+                onOpen={navigate} onOpenMail={openMailMessage}/> },
+              { id: "telegram", label: "Telegram", content: <TelegramRoomPreview room={telegram} onOpen={() => navigate("telegram")}/> },
+              { id: "mail", label: "Mail", content: <MailRoomPreview room={mail} onOpen={openMail} onOpenMessage={openMailMessage}/> },
+              { id: "system", label: "System", content: <SystemRoomPreview /> },
+            ] : undefined}
             onOpenConversation={() => navigate("subagents")} browser={desktop === "chat" ? undefined : browserOffice}
             desktop={desktop ? { mode: desktop, chat: screen === "conversations" ? desktopChat ?? {} : undefined, sceneRequest,
-              finishSceneRequest, openChat: openDesktopChat, recordChat: recordDesktopChat, openOffice } : undefined} /> : screen === "activity" ? <ActivityShell onOpenConversation={() => navigate("subagents")} /> : screen === "flows" ? <FlowsShell onNavigate={navigate} /> : screen === "agents" ? <AgentsShell onNavigate={navigate} /> : fullConsole ? <ConsoleShell onOpenConversation={() => navigate("subagents")} /> : <SubagentsShell />}
+              finishSceneRequest, openChat: openDesktopChat, recordChat: recordDesktopChat, openOffice, openTeams, teams } : undefined} /> : screen === "activity" ? <ActivityShell onOpenConversation={() => navigate("subagents")} /> : screen === "flows" ? <FlowsShell onNavigate={navigate} /> : screen === "agents" ? <AgentsShell onNavigate={navigate} /> : fullConsole ? <ConsoleShell onOpenConversation={() => navigate("subagents")} /> : <SubagentsShell />}
         </div>
       </div>
     </ConsoleSelectionProvider>

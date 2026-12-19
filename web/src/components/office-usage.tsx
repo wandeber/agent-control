@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownRight, ChartNoAxesColumn, ChevronDown, ChevronLeft, ChevronRight, Clock3, Gauge, Layers3, X } from "lucide-react";
+import { ArrowDownRight, ChartNoAxesColumn, ChevronDown, ChevronLeft, ChevronRight, Clock3, Gauge, Layers3, Repeat2, X } from "lucide-react";
 import { agentDefinitionHttp } from "@/lib/api";
-import type { ActivityItem } from "@/lib/activity";
+import { isCurrent, type ActivityDelivery, type ActivityItem } from "@/lib/activity";
+import { billboardLimits, isNativeCodexQuota, quotaForSession, quotaHarnesses, quotaRotationMs, remainingPercent } from "@/lib/office-quota";
 import type {
-  QuotaMeter, QuotaWindow, UsageDashboard, UsageDays, UsageHarness, UsageScope, UsageTokens, UsageTotals,
+  QuotaHarness, QuotaMeter, QuotaWindow, UsageDashboard, UsageDays, UsageHarness, UsageScope, UsageTokens, UsageTotals,
 } from "../../../mcp/agent-control/src/usage/types";
 import { OfficeDialog } from "./office-forms";
 import { useConsoleSelection } from "./console-selection";
@@ -29,6 +30,7 @@ const harnessNames: Record<UsageHarness, string> = {
   "opencode-unknown": "OpenCode / OpenChamber",
   pi: "Pi",
 };
+const badgeLabels: Record<QuotaHarness, string> = { codex: "Desktop", "codex-cli": "CLI", openchamber: "OpenChamber", opencode: "OpenCode" };
 const providers: Record<string, string> = {
   openai: "ChatGPT / Codex", "github-copilot": "GitHub Copilot", "opencode-go": "OpenCode Go",
 };
@@ -36,7 +38,7 @@ const fieldNames: Record<keyof UsageTokens, string> = {
   input: "Input", output: "Output", cacheRead: "Cache read", cacheWrite: "Cache write", reasoning: "Reasoning",
 };
 
-export type OfficeUsageSelection = UsageScope & { threadName?: string; projectName?: string; client?: "codex" };
+export type OfficeUsageSelection = UsageScope & { threadName?: string; projectName?: string; client?: "codex"; limitId?: string };
 
 function useUsage(scope: OfficeUsageSelection, days: UsageDays = 7, page = 0) {
   const query = new URLSearchParams({ days: String(days), page: String(page) });
@@ -60,10 +62,61 @@ function useLimits(client?: "codex") {
   });
 }
 
-function remainingPercent(window: QuotaWindow) {
-  if (window.percent === undefined || !window.percentKind) return;
-  const percentage = window.percentKind === "remaining" ? window.percent : 100 - window.percent;
-  return Math.max(0, Math.min(100, percentage));
+const emptyQuotaSessions: readonly ActivityItem[] = [];
+
+export function useOfficeQuota(scope: OfficeUsageSelection, items: readonly ActivityItem[] = emptyQuotaSessions,
+  deliveries?: readonly ActivityDelivery[]) {
+  const limits = useLimits();
+  const accounts = useMemo(() => limits.data?.meters.filter(meter => isNativeCodexQuota(meter)
+    || meter.accountLabel || meter.windows.length) ?? [], [limits.data]);
+  const scopeKey = JSON.stringify([scope.companyId, scope.projectId, scope.departmentId]);
+  const observed = useRef<{ scope: string; running: Set<string>; deliveries: Set<string> } | undefined>(undefined);
+  const [picked, setPicked] = useState<{ id: string; changedAt: number }>();
+  const account = accounts.find(meter => meter.id === picked?.id) ?? accounts[0];
+  const nextAccount = account && accounts.length > 1 ? accounts[(accounts.indexOf(account) + 1) % accounts.length] : undefined;
+
+  useEffect(() => {
+    if (!accounts.length) return;
+    const previous = observed.current?.scope === scopeKey ? observed.current : undefined;
+    const current = new Map(items.filter(item => !item.parentId).map(item => [item.id, item]));
+    const arrivals: { item: ActivityItem; time: number }[] = [];
+    const running = new Set<string>();
+    for (const item of current.values()) {
+      if (!isCurrent(item.state)) continue;
+      const key = `${item.id}:${item.provider ?? ""}`;
+      running.add(key);
+      if (!previous?.running.has(key)) arrivals.push({ item, time: item.updatedAt });
+    }
+    const received = new Set<string>();
+    for (const delivery of deliveries ?? []) {
+      const item = current.get(delivery.to);
+      if (!item || delivery.from) continue;
+      received.add(delivery.id);
+      if (!previous?.deliveries.has(delivery.id)) arrivals.push({ item, time: delivery.observedAt });
+    }
+    observed.current = { scope: scopeKey, running, deliveries: received };
+    const focus = arrivals.sort((a, b) => b.time - a.time)
+      .map(arrival => quotaForSession(accounts, arrival.item)).find(Boolean);
+    setPicked(previousAccount => {
+      const available = accounts.some(meter => meter.id === previousAccount?.id);
+      const selection = focus ?? (available ? undefined : accounts[0]);
+      return selection && selection.id !== previousAccount?.id ? { id: selection.id, changedAt: Date.now() } : previousAccount;
+    });
+  }, [scopeKey, items, deliveries, accounts]);
+
+  useEffect(() => {
+    if (!picked || !nextAccount) return;
+    const timer = setTimeout(() => setPicked(current => current === picked
+      ? { id: nextAccount.id, changedAt: Date.now() } : current),
+    Math.max(0, picked.changedAt + quotaRotationMs - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextAccount, picked]);
+
+  function cycle() {
+    if (nextAccount) setPicked({ id: nextAccount.id, changedAt: Date.now() });
+    return nextAccount;
+  }
+  return { account, pending: limits.isPending, canCycle: !!nextAccount, cycle };
 }
 
 function displayedTokens(total: UsageTotals, key: keyof UsageTokens) {
@@ -89,7 +142,8 @@ function LimitWindow({ window }: { window: QuotaWindow }) {
   const units = window.unit === "%" ? "" : " " + window.unit;
   return <div className={styles.window}>
     <div><strong>{window.label}</strong>{remaining !== undefined &&
-      <span className={styles.remaining}>{formatPercent.format(remaining / 100)} left</span>}</div>
+      <span className={styles.remaining}>{formatPercent.format(remaining / 100)} left</span>}
+      {window.unlimited && <span className={styles.remaining}>Unlimited</span>}</div>
     {remaining !== undefined && <div className={styles.meterTrack} data-low={remaining <= 15}
       role="meter" aria-label={window.label + " remaining"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining}>
       <i style={{ width: remaining + "%" }} />
@@ -104,68 +158,182 @@ function LimitWindow({ window }: { window: QuotaWindow }) {
   </div>;
 }
 
-function AccountLimits() {
+function connectionLabel(meter: QuotaMeter) {
+  return quotaHarnesses(meter).map(harness => harnessNames[harness]).join(" · ");
+}
+
+function HarnessBadge({ harness }: { harness: QuotaHarness }) {
+  return <span className={styles.harnessBadge} title={harnessNames[harness]}>{badgeLabels[harness]}</span>;
+}
+
+function providerLabel(meter: QuotaMeter) {
+  return meter.providerLabel ?? providers[meter.provider] ?? meter.provider;
+}
+
+function AccountLimits({ selected }: { selected?: string }) {
   const limits = useLimits();
+  const meterList = useRef<HTMLDivElement>(null);
+  const meters = limits.data?.meters.slice().sort((a, b) => Number(b.id === selected) - Number(a.id === selected));
+  useLayoutEffect(() => {
+    const list = meterList.current;
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const cards = Array.from(list.children) as HTMLElement[];
+    if (!cards.length) return;
+
+    const pack = () => {
+      const width = list.getBoundingClientRect().width;
+      if (!width) return;
+      const style = getComputedStyle(list);
+      const gap = parseFloat(style.columnGap);
+      const minWidth = parseFloat(style.getPropertyValue("--account-min-width"));
+      const columns = Math.min(cards.length, Math.max(1, Math.floor((width + gap) / (minWidth + gap))));
+      list.style.setProperty("--account-columns", String(columns));
+      list.dataset.packed = "";
+
+      // One grid row contains the stacks. Take heights at the new column width
+      // before placing each card in the shortest column in reading order.
+      const heights = cards.map(card => card.getBoundingClientRect().height);
+      const offsets = Array<number>(columns).fill(0);
+      cards.forEach((card, index) => {
+        const top = Math.min(...offsets);
+        const column = offsets.indexOf(top);
+        card.style.setProperty("--account-column", String(column + 1));
+        card.style.setProperty("--account-offset", `${top}px`);
+        offsets[column] += heights[index] + gap;
+      });
+    };
+
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(pack);
+    });
+    observer.observe(list);
+    cards.forEach(card => observer.observe(card, { box: "border-box" }));
+    pack();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [limits.data, selected]);
   return <section className={styles.limits} aria-labelledby="office-account-limits">
     <div className={styles.sectionTitle}><Gauge size={17} /> <h3 id="office-account-limits">Account limits</h3></div>
-    <p>Limits reported by the active Codex account and connected OpenChamber providers.</p>
+    <p>Limits reported by Codex Desktop, Codex CLI profiles, and connected providers.</p>
     {limits.isPending && <p role="status">Reading account limits…</p>}
     {limits.isError && <p role="alert">Account limits are unavailable. <button onClick={() => void limits.refetch()}>Retry</button></p>}
-    {limits.data && <div className={styles.meters}>
-      {limits.data.meters.map(meter => <article key={meter.id} className={styles.account}>
-        <h4>{meter.providerLabel ?? providers[meter.provider] ?? meter.provider}{meter.plan && <small>{meter.plan}</small>}</h4>
-        {meter.accountLabel && <div className={styles.accountLabel}>{meter.accountLabel}</div>}
-        {meter.windows.map((window, index) => <LimitWindow key={window.label + index} window={window} />)}
-        {meter.status !== "available" && <span className={styles.unavailable}>{meter.status === "partial" ? "Partial coverage" : "Unavailable"}</span>}
-        {meter.note && <p className={styles.accountNote}>{meter.note}</p>}
-      </article>)}
+    {limits.data && <div className={styles.meters} ref={meterList}>
+      {meters?.map(meter => {
+        const identity = meter.accountLabel ?? (!meter.plan ? "Account identity unavailable" : undefined);
+        const sources = meter.sources?.length ? meter.sources
+          : quotaHarnesses(meter).map(harness => ({ harness, accountLabel: undefined, status: undefined }));
+        return <article key={meter.id} className={styles.account}>
+          <h4>{providerLabel(meter)}{meter.plan && <small>{meter.plan}</small>}</h4>
+          {identity && <div className={styles.accountLabel}>{identity}</div>}
+          <ul className={styles.connections} role="list" aria-label="Connected tools">
+            {sources.map((source, index) => <li key={source.harness + index}>
+              <HarnessBadge harness={source.harness} />
+              {source.accountLabel && source.accountLabel !== meter.accountLabel && <span>{source.accountLabel}</span>}
+              {source.status && source.status !== "available" && <span>{source.status === "partial" ? "Partial data" : "Limits unavailable"}</span>}
+            </li>)}
+          </ul>
+          {meter.windows.map((window, index) => <LimitWindow key={window.label + index} window={window} />)}
+          {meter.status !== "available" && <span className={styles.unavailable}>{meter.status === "partial" ? "Partial coverage" : "Unavailable"}</span>}
+          {meter.note && <p className={styles.accountNote}>{meter.note}</p>}
+          {!!meter.unattributedAccounts?.length && <div className={styles.savedAccounts}>
+            <h5>Saved accounts without a quota reading</h5>
+            <p className={styles.accountNote}>The active quota above has no account identifier.</p>
+            <ul>{meter.unattributedAccounts.map(account => <li key={account.id}>
+              <span>{account.label ?? "Account identity unavailable"}</span>
+              {account.note && <p className={styles.accountNote}>{account.note}</p>}
+            </li>)}</ul>
+          </div>}
+        </article>;
+      })}
     </div>}
   </section>;
 }
 
-export function OfficeUsageBillboard({ selection, label, onDetails }: {
-  selection: OfficeUsageSelection; label: string; onDetails: () => void;
+const signTitles: Record<string, string> = { openai: "コーデックス", "github-copilot": "コパイロット", "opencode-go": "オープンコード" };
+
+function BillboardLimit({ limit }: { limit: ReturnType<typeof billboardLimits>[number] }) {
+  const { label, resetsAt, figure } = limit;
+  const reset = resetsAt && displayDate(resetsAt);
+  let value: string;
+  let detail: string | undefined;
+  if (figure.kind === "unlimited") value = "Unlimited";
+  else if (figure.kind === "percent") {
+    value = formatPercent.format(figure.remaining / 100);
+    detail = "left";
+  } else {
+    const format = (count: number) => formatQuota.format(count) + (figure.unit === "%" ? "%" : "");
+    value = figure.total === undefined ? format(figure.amount) : `${format(figure.amount)} / ${format(figure.total)}`;
+    const unit = figure.unit === "%" || figure.unit.toLowerCase() === label.toLowerCase() ? "" : figure.unit;
+    detail = [unit, figure.status].filter(Boolean).join(" ");
+  }
+  return <span className={sign.limit} data-wide={label.length > 16 || value.length > 10 || undefined}>
+    <span className={sign.window}>{label}</span>
+    <span className={sign.figure}>
+      <strong className={sign.quota} data-unlimited={figure.kind === "unlimited" || undefined}>{value}</strong>
+      {detail && <span>{detail}</span>}
+    </span>
+    {reset && <time dateTime={resetsAt}>Resets {reset}</time>}
+  </span>;
+}
+
+export function OfficeUsageBillboard({ selection, label, account, pending: limitsPending, canCycle, cycle, onDetails }: {
+  selection: OfficeUsageSelection; label: string; account?: QuotaMeter; pending: boolean;
+  canCycle: boolean; cycle: () => QuotaMeter | undefined; onDetails: () => void;
 }) {
   const usage = useUsage(selection);
-  const limits = useLimits("codex");
-  const account = limits.data?.meters.find(meter => meter.provider === "openai");
-  const window = account?.windows.find(item => remainingPercent(item) !== undefined);
-  const remaining = window && remainingPercent(window);
+  const [announcement, setAnnouncement] = useState("");
+  const native = !account || isNativeCodexQuota(account);
+  const provider = account?.provider ?? "openai";
+  const harnesses = account ? quotaHarnesses(account) : [];
+  const name = account && provider !== "openai" ? providerLabel(account) : "Codex";
+  const accountName = account?.activeAccount && !native ? "Active connection" : account?.accountLabel ?? account?.plan;
+  const limits = billboardLimits(account?.windows ?? []);
   const total = usage.isPlaceholderData ? undefined : usage.data?.totals;
   const pending = usage.isPending || usage.isPlaceholderData;
-  const reset = window?.resetsAt && displayDate(window.resetsAt);
-  const quota = remaining === undefined ? (limits.isPending ? "…" : "—") : formatPercent.format(remaining / 100);
   const limitedCoverage = usage.data?.coverage.some(source => source.status === "partial");
   function compact(key: "input" | "output") {
     const value = total?.tokens[key];
     return value === undefined ? pending ? "…" : "—" : (limitedCoverage || total?.partial.includes(key) ? "≥ " : "") + formatCompact.format(value);
   }
-  return <aside className={sign.mount} aria-label="Codex limits and usage">
-    <button className={sign.billboard} type="button" onClick={onDetails}
-      aria-labelledby="codex-sign-brand codex-sign-action" aria-describedby="codex-sign-reading">
-      <span className={sign.brand} id="codex-sign-brand" translate="no">
-        <span lang="ja" aria-hidden="true">コーデックス</span><strong>Codex</strong>
-      </span>
-      <span className={sign.display} id="codex-sign-reading">
-        <span className={sign.account}>
-          <strong className={sign.quota}>{quota}</strong>
-          <span className={sign.window}>
-            {window ? window.label + " left" : "Account quota"}
-            {reset && <time dateTime={window?.resetsAt}>Resets {reset}</time>}
-          </span>
+  return <aside className={sign.mount} aria-label="Account limits and usage">
+    <div className={sign.billboard} data-cycling={canCycle || undefined}>
+      <button className={sign.details} type="button" onClick={onDetails}
+        aria-labelledby="codex-sign-brand codex-sign-action" aria-describedby="codex-sign-reading">
+        <span className={sign.brand} id="codex-sign-brand" translate="no">
+          {signTitles[provider] && <span lang="ja" aria-hidden="true">{signTitles[provider]}</span>}<strong>{name}</strong>
+          {accountName && <small title={accountName}>{accountName}</small>}
+          {!!harnesses.length && <span className={sign.connections}>
+            {harnesses.map(harness => <HarnessBadge harness={harness} key={harness} />)}
+          </span>}
         </span>
-        <span className={sign.caption}>
-          <strong title={label}>{label}</strong>
-          <span>7 days</span>
+        <span className={sign.display} id="codex-sign-reading">
+          {limits.length ? <span className={sign.account}>
+            {limits.map((limit, index) => <BillboardLimit key={limit.label + index} limit={limit}/>)}
+          </span> : <span className={sign.window}>{limitsPending ? "Loading account limits…" : "Quota unavailable"}</span>}
+          {native && <span className={sign.usage}>
+            <span className={sign.usageTag}>Observed Codex usage</span>
+            <span className={sign.caption}><strong title={label}>{label}</strong><span>7 days</span></span>
+            <span className={sign.counts}>
+              <span title={total ? displayedTokens(total, "input") : undefined}>Input <strong>{compact("input")}</strong></span>
+              <span title={total ? displayedTokens(total, "output") : undefined}>Output <strong>{compact("output")}</strong></span>
+              <span>API USD <strong>{total?.partialEstimate && total.estimatedUsd !== null ? "≈ " : ""}{total ? displayedCost(total, signAmount) : pending ? "…" : "—"}</strong></span>
+            </span>
+          </span>}
         </span>
-        <span className={sign.counts}>
-          <span title={total ? displayedTokens(total, "input") : undefined}>Input <strong>{compact("input")}</strong></span>
-          <span title={total ? displayedTokens(total, "output") : undefined}>Output <strong>{compact("output")}</strong></span>
-          <span>API USD <strong>{total?.partialEstimate && total.estimatedUsd !== null ? "≈ " : ""}{total ? displayedCost(total, signAmount) : pending ? "…" : "—"}</strong></span>
+        <span className={sign.action} id="codex-sign-action">
+          <span>View details</span><ChevronRight size={14} aria-hidden="true"/>
         </span>
-      </span>
-      <span className={sign.action} id="codex-sign-action"><span className="sr-only">View details</span><ChevronRight size={16} aria-hidden="true"/></span>
-    </button>
+      </button>
+      {canCycle && <button className={sign.cycle} type="button" aria-label="Next account" title="Next account" onClick={() => {
+        const next = cycle();
+        if (next) setAnnouncement([providerLabel(next), connectionLabel(next), next.accountLabel].filter(Boolean).join(" · "));
+      }}><Repeat2 size={14} aria-hidden="true" /></button>}
+      <span className="sr-only" aria-live="polite">{announcement}</span>
+    </div>
   </aside>;
 }
 
@@ -204,9 +372,10 @@ export function OfficeUsage({ selection, sessions, onClose }: {
   }
   const content = (
     <div className={styles.content}>
-      <AccountLimits />
+      <AccountLimits selected={selection.limitId} />
       <section className={styles.usage} aria-labelledby="office-observed-usage">
         <div className={styles.sectionTitle}><ChartNoAxesColumn size={17} /> <h3 id="office-observed-usage">{selection.client ? "Observed Codex usage" : "Observed usage"}</h3></div>
+        {selection.client && <p className={styles.explanation}>Usage combines the Codex sessions observed in this scope. The breakdown identifies clients and threads.</p>}
         <div className={styles.filters}>
           <div className={styles.period} aria-label="Usage period" role="group">
             {([1, 7, 30] as const).map(daysOption => <button key={daysOption} type="button" aria-pressed={days === daysOption}

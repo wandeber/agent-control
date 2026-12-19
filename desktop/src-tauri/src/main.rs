@@ -1,6 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod calendar;
 mod service;
+#[cfg(target_os = "macos")]
+mod telegram_keychain;
 
 use service::{Online, Ports};
 use std::process::Command;
@@ -25,6 +29,11 @@ const VIEWS: &[(&str, &str, &str)] = &[
     ("flows", "Flows", "CmdOrCtrl+6"),
     ("agents", "Agents", "CmdOrCtrl+7"),
     ("usage", "Usage", "CmdOrCtrl+8"),
+    ("teams", "Teams", "CmdOrCtrl+9"),
+    ("calendar", "Calendar", "CmdOrCtrl+Alt+2"),
+    ("telegram", "Telegram", "CmdOrCtrl+Alt+3"),
+    ("mail", "Mail", "CmdOrCtrl+Alt+4"),
+    ("relay", "Live updates", "CmdOrCtrl+Alt+5"),
 ];
 
 fn present(app: &AppHandle) -> Option<WebviewWindow> {
@@ -74,7 +83,7 @@ fn install_menus(app: &AppHandle) -> tauri::Result<()> {
     go.append(&show)?;
     tray.append(&show)?;
     for (id, label, key) in VIEWS {
-        if matches!(*id, "building" | "activity" | "flows") {
+        if matches!(*id, "building" | "activity" | "flows" | "teams") {
             go.append(&PredefinedMenuItem::separator(app)?)?;
             tray.append(&PredefinedMenuItem::separator(app)?)?;
         }

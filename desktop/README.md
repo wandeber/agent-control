@@ -39,12 +39,33 @@ pnpm --dir desktop build
 ```
 
 The output is under `desktop/src-tauri/target/release/bundle/`. On macOS,
-open `macos/Agent Control.app` (ad hoc signed). On Windows, run the installer
+open `macos/Agent Control.app`. On Windows, run the installer
 under `nsis/`. For a debug build use `pnpm --dir desktop build:debug` and
 look under `target/debug/bundle/` instead. Neither build publishes or
 installs the app. Each compiles the service and web export, stages the
 pinned production dependencies, checks Node and exercises SQLite. It leaves
 the plugin's `web-runtime` export alone. A Next.js server is unnecessary.
+
+### Keep macOS Keychain authorization across updates
+
+For the first certificate-signed build, set `AGENT_CONTROL_MACOS_SIGNING_IDENTITY`
+to an authorized signing identity from `security find-identity -v -p codesigning`.
+Use an Apple Developer ID Application certificate for local installations that
+will be updated. Quit the old app and replace it with the signed build. If the
+old build was signed ad hoc, choose **Always Allow** on the first Telegram
+Keychain authorization from the certificate-signed build.
+
+Subsequent desktop builds look for the certificate identity of the installed
+Agent Control. They check that both builds satisfy each other's designated
+code requirements before you replace the installed app. The search uses
+`~/Applications/Agent Control.app` and then `/Applications/Agent Control.app`.
+Set `AGENT_CONTROL_MACOS_INSTALLED_APP` if you installed it somewhere else.
+The build fails if it cannot recover a compatible signing identity.
+Without an installed certificate-signed app or a configured signer, the
+build uses an ad hoc signature. The public ad hoc DMG is a different signing
+identity. To update a certificate-signed installation, build locally or run
+`node desktop/scripts/sign-macos.mjs /path/to/staged/Agent\ Control.app`
+against a trusted, staged build before replacing the app.
 
 The [Desktop workflow](../.github/workflows/desktop.yml) builds each target
 natively. It checks the installed app on Windows and the app mounted from
@@ -71,7 +92,7 @@ Actions token. It does not publish to TestFlight.
 ## Find a view
 
 The sidebar, **Go** menu and status icon share these destinations.
-On Windows substitute Ctrl for ⌘ and Shift for ⇧ in the navigation shortcuts.
+On Windows substitute Ctrl for ⌘, Alt for ⌥ and Shift for ⇧ in the navigation shortcuts.
 
 | Shortcut | View | What is available |
 | --- | --- | --- |
@@ -83,6 +104,32 @@ On Windows substitute Ctrl for ⌘ and Shift for ⇧ in the navigation shortcuts
 | ⌘6 | Flows | Flow catalog, routes, steps, instructions, relations and definitions |
 | ⌘7 | Agents | Saved definitions, harnesses, models, capabilities and configuration |
 | ⌘8 | Usage | Account limits, token counts, API estimates and filters across clients |
+| ⌘9 | [Teams](../docs/teams-room.md) | Recent chats and mentions |
+| ⌥⌘2 | [Calendar](../docs/calendar-room.md) | Selected calendars, day, week and month views |
+| ⌥⌘3 | [Telegram](../docs/telegram-room.md) | Read-only chats in a registered build |
+| ⌥⌘4 | [Mail](../docs/mail-room.md) | Recent Inboxes and message details |
+| ⌥⌘5 | [Live updates](../docs/personal-relay.md) | Optional personal Cloudflare relay and notification sources |
+
+Choose **Edit dashboard** in Building or Offices. Use **+** in the grid to add
+a widget and **−** to hide it. Drag a side edge to resize in half-bay steps up
+to two bays. Press **Escape** to cancel a drag. You can also focus an edge
+and move it with **←** or **→**. Calendar needs at least one full bay.
+Each column stacks cards at their natural height, so a tall calendar only
+pushes down the cards below it.
+In Building, use the column selector next to the company name to choose
+three to six columns. Narrow windows temporarily show fewer columns.
+Drag the grip, click it and then a destination, or focus it and use the arrow
+keys. Each view remembers its own layout on this computer. Project windows
+fill the remaining space. Resizing the window preserves saved positions.
+
+In Offices, drag the background to pan, pinch or use the zoom buttons to
+change scale, and click the percentage to fit the rooms, roof and sign. When the canvas has
+focus, use **+**, **−** and **0**. In either view, edge arrows take you to
+off-screen offices and widgets.
+
+Open the task board in an office to see a thread's latest published task list.
+If several threads have lists, choose one in the board. The board is hidden
+when the office has no list. These lists are read-only.
 
 Use the sidebar button to switch between labels and an icon-only rail.
 Narrow windows collapse the sidebar automatically. The button then sits in
@@ -156,3 +203,72 @@ also use the built checkout directly.
 node skills/agent-office/scripts/office.mjs navigate building --console desktop
 node skills/agent-office/scripts/office.mjs reload --console desktop
 ```
+
+## Teams room
+
+Use the [Teams room setup](../docs/teams-room.md) to connect existing read-only Teams MCP sources or add a Microsoft account.
+
+## Codex account limits
+
+The office billboard and Usage show account limits from Codex Desktop, Codex CLI,
+and the supported connections listed by OpenChamber. Desktop uses its current local
+App Server. Agent Control queries each CLI profile with a short-lived App Server.
+Only account metadata and usage windows are requested. Authentication stays with Codex.
+
+The desktop app reads the Codex Desktop index and control socket in `~/.codex`.
+Set `AGENT_CONTROL_DESKTOP_CODEX_HOME` when Codex Desktop itself uses a different
+directory. An inherited `CODEX_HOME` is discovered as a CLI profile. To include
+another already signed-in profile, add its absolute
+directory to `codex-cli-profiles.json` in the Agent Control home directory (normally
+`~/.agent-control`). A custom label is optional for Desktop and each profile. The
+billboard otherwise uses the reported workspace name, a masked email, or the plan
+when available. Profile aliases pointing to the same directory are queried once.
+
+```json
+{
+  "version": 1,
+  "desktopLabel": "My desktop account",
+  "profiles": [
+    { "id": "other-profile", "label": "My other account", "home": "/absolute/path/to/codex-profile" }
+  ]
+}
+```
+
+Up to sixteen additional profiles with existing directories are read. Profiles in
+the file take precedence over automatically discovered aliases. Desktop reads the
+workspace that Codex currently has selected.
+
+Activity and Conversations also show indexed CLI and exec threads from each
+configured home, including sessions started directly in Codex CLI. The profile
+label identifies where the thread ran. In **New chat**, select **Codex CLI**
+and choose the **Codex account** before choosing the model. Account choices
+come from the local directory registry. The selected account applies to that
+chat only. Replies use the original session and require verified control through
+its App Server or the CLI bridge.
+
+### Continuing after a Codex usage limit
+
+The desktop service and the shared MCP service coordinate a check about once
+a minute. From first activation onward, a standalone local Codex task can
+continue after the latest turn records a usage-limit failure in both the
+native history and the session log. Agent Control checks the original user,
+workspace and available quota before sending a continuation to the same UUID
+with its model and context. A reset time alone never triggers a turn.
+
+An interruption, manual stop, paused goal, other error, later turn, pending
+message or change of identity blocks recovery. Remote sessions, subagents
+and managed flows are excluded. If ownership, permissions or control cannot
+be verified, the task stays stopped. Each failed turn can trigger at most one
+automatic continuation, including across service restarts.
+
+Native Codex connections share a card only when the authenticated workspace,
+backend, plan, and owner agree. The owner is matched by canonical user ID when
+available from both clients. For a personal workspace, the matching workspace ID
+and authenticated email also verify its sole owner. Separate identities and
+unverified connections retain their own cards. OpenChamber's stored credential IDs
+are local to OpenCode, so those cards keep their own origin.
+
+A shared card uses available windows from each connection. When bucket, duration
+and reset agree, it displays the smallest reported percentage remaining. Missing or
+non-equivalent windows remain separate. The billboard's token and API estimate
+aggregates describe observed sessions in scope, independently of account limits.

@@ -134,6 +134,18 @@ fn command(resources: PathBuf, ports: Ports) -> io::Result<Command> {
         } else {
             Stdio::null()
         });
+    // A shell or another Codex client can launch this app with a different
+    // CODEX_HOME. Keep that account available as a CLI profile while using
+    // the local Desktop home for the control socket and native thread IDs.
+    command.env_remove("AGENT_CONTROL_DESKTOP_CLI_HOME");
+    if let Some(home) = env::var_os("CODEX_HOME") {
+        command.env("AGENT_CONTROL_DESKTOP_CLI_HOME", home);
+    }
+    if let Some(home) = env::var_os("AGENT_CONTROL_DESKTOP_CODEX_HOME") {
+        command.env("CODEX_HOME", home);
+    } else {
+        command.env_remove("CODEX_HOME");
+    }
     // Launch as the local operator, never as the chat or worker that built the app.
     for key in [
         "CODEX_THREAD_ID",
@@ -143,9 +155,14 @@ fn command(resources: PathBuf, ports: Ports) -> io::Result<Command> {
         "AGENT_CONTROL_SQLITE_BINDING",
         "NODE_OPTIONS",
         "NODE_PATH",
+        "AGENT_CONTROL_TELEGRAM_API_ID",
+        "AGENT_CONTROL_TELEGRAM_API_HASH",
+        "AGENT_CONTROL_TELEGRAM_KEYCHAIN",
     ] {
         command.env_remove(key);
     }
+    #[cfg(target_os = "macos")]
+    command.env("AGENT_CONTROL_TELEGRAM_KEYCHAIN", "1");
     Ok(command)
 }
 
@@ -171,6 +188,20 @@ pub fn supervise(window: WebviewWindow, ports: Ports) -> tauri::Result<()> {
                         if !opened {
                             opened = window.navigate(ports.url()).is_ok();
                         }
+                    } else if let Some(request) = line.strip_prefix("calendar:") {
+                        #[cfg(target_os = "macos")]
+                        if let Some(stdin) = child.stdin.as_mut() {
+                            crate::calendar::respond(request, stdin);
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = request;
+                    } else if let Some(request) = line.strip_prefix("telegram-registration:") {
+                        #[cfg(target_os = "macos")]
+                        if let Some(stdin) = child.stdin.as_mut() {
+                            crate::telegram_keychain::respond(request, stdin);
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = request;
                     } else if line == "busy" {
                         busy = true;
                         trace("local port in use");

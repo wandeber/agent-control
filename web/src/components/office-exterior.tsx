@@ -1,6 +1,10 @@
-import type { CSSProperties, ReactNode, Ref } from "react";
+import { Children, isValidElement, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type Ref } from "react";
+import { Minus, MoveHorizontal, Plus } from "lucide-react";
 import type { DepartmentSignal } from "@/lib/office";
+import { facadeWidths } from "@/lib/office-widget-layout";
 import { Rooftop } from "./office-city";
+import { OfficeViewport } from "./office-viewport";
+import { OfficeWidgetGrid, type OfficeWidgetLayout } from "./office-widgets";
 import styles from "./office-exterior.module.css";
 
 export function LightKey() {
@@ -140,29 +144,143 @@ function Street() {
 }
 
 function SignFrontage({ children }: { children: ReactNode }) {
-  return <div className={styles.signTrack}><div className={styles.signFrontage}>{children}</div></div>;
+  return <div className={styles.signTrack}><div className={styles.signFrontage} data-office-billboard>{children}</div></div>;
 }
 
-export function OfficeFloor({ sign, floor, children }: { sign: ReactNode; floor?: Ref<HTMLDivElement>; children: ReactNode }) {
-  return <div className={styles.interior}>
+function gridRooms(children: ReactNode) {
+  return Children.toArray(children).map((content, index) => {
+    const room = isValidElement<{ name?: string; department?: { name: string }; "aria-label"?: string }>(content) ? content : undefined;
+    return { key: room?.key ?? String(index), label: room?.props.name ?? room?.props.department?.name ?? room?.props["aria-label"] ?? "Office", content };
+  });
+}
+
+export function OfficeFloor({ sign, floor, children, widgetLayout, overlay }: {
+  sign: ReactNode; floor?: Ref<HTMLDivElement>; children: ReactNode; widgetLayout?: OfficeWidgetLayout; overlay?: ReactNode;
+}) {
+  const building = <div className={styles.interior} data-canvas={!!widgetLayout}>
     <Rooftop/>
     <SignFrontage>{sign}</SignFrontage>
     <div className="office-floor" ref={floor}>
-      {children}
+      {widgetLayout ? <OfficeWidgetGrid layout={widgetLayout} view="offices" rooms={gridRooms(children)}/> : children}
+      {overlay}
     </div>
   </div>;
+  return widgetLayout ? <OfficeViewport>{building}</OfficeViewport> : building;
 }
 
-export function Facade({ name, count, sign, children }: { name: string; count: number; sign: ReactNode; children: ReactNode }) {
-  // For large teams the building grows upwards, keeping the window labels readable.
-  const columns = count <= 3 ? count : count === 4 ? 2 : count <= 6 || count === 9 ? 3 : count <= 16 ? 4 : count <= 20 ? 5 : 6;
-  return <div className={styles.tower} data-tall={count > 16} style={{ "--bays": Math.max(1, columns) } as CSSProperties}>
+const facadeWidthKey = "agent-control.office.widgets.windows.bays";
+const minBays = facadeWidths[0];
+const maxBays = facadeWidths[facadeWidths.length - 1];
+
+function readFacadeWidth() {
+  try {
+    const saved = Number(localStorage.getItem(facadeWidthKey));
+    if (facadeWidths.includes(saved)) return saved;
+  } catch { /* Use the default when preferences are unavailable. */ }
+  return facadeWidths[0];
+}
+
+export function Facade({ name, count, sign, widgetLayout, children }: {
+  name: string; count: number; sign: ReactNode; widgetLayout?: OfficeWidgetLayout; children: ReactNode;
+}) {
+  const [bays, setBays] = useState(minBays);
+  const [draftBays, setDraftBays] = useState<number>();
+  const [visibleBays, setVisibleBays] = useState(bays);
+  const tower = useRef<HTMLDivElement>(null);
+  const resize = useRef<{ pointer: number; x: number; step: number; grip: HTMLDivElement }>(undefined);
+  const editing = !!widgetLayout?.editing;
+  const preferredBays = draftBays ?? bays;
+  const columns = widgetLayout ? preferredBays : count <= 3 ? count : count === 4 ? 2 : count <= 6 || count === 9 ? 3 : count <= 16 ? 4 : count <= 20 ? 5 : 6;
+  const clampBays = (value: number) => Math.max(minBays, Math.min(maxBays, value));
+  const saveBays = (value: number) => {
+    const next = clampBays(value);
+    if (next === bays) return;
+    setBays(next);
+    try { localStorage.setItem(facadeWidthKey, String(next)); } catch { /* Keep the change for this view. */ }
+  };
+  const releaseGrip = () => {
+    const gesture = resize.current;
+    resize.current = undefined;
+    if (gesture?.grip.hasPointerCapture(gesture.pointer)) gesture.grip.releasePointerCapture(gesture.pointer);
+  };
+  const cancelResize = () => { releaseGrip(); setDraftBays(undefined); };
+  useLayoutEffect(() => { setBays(readFacadeWidth()); }, []);
+  useLayoutEffect(() => {
+    if (!editing) {
+      cancelResize();
+      return;
+    }
+    const escape = (event: KeyboardEvent) => { if (resize.current && event.key === "Escape") cancelResize(); };
+    window.addEventListener("keydown", escape);
+    window.addEventListener("blur", cancelResize);
+    return () => {
+      releaseGrip();
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", cancelResize);
+    };
+  }, [editing]);
+  const updateResize = (event: PointerEvent<HTMLDivElement>, finish: boolean) => {
+    const gesture = resize.current;
+    if (!gesture || event.pointerId !== gesture.pointer) return;
+    const next = clampBays(bays + Math.round((event.clientX - gesture.x) / gesture.step));
+    if (finish) {
+      saveBays(next);
+      cancelResize();
+    } else setDraftBays(next);
+  };
+  const columnText = visibleBays < preferredBays
+    ? `${visibleBays} of ${preferredBays} columns fit`
+    : `${preferredBays} columns`;
+
+  return <div ref={tower} className={styles.tower} data-tall={count > 16} data-widgets={!!widgetLayout}
+    data-resizing={draftBays !== undefined} style={{ "--bays": Math.max(1, columns) } as CSSProperties}>
     <Street/>
     <Rooftop/>
-    <div className={styles.cornice}><strong title={name}>{name}</strong></div>
+    <div className={styles.cornice} data-editing={editing}>
+      <strong title={name}>{name}</strong>
+      {editing && <div className={styles.columns} role="group" aria-label="Building width">
+        <div className={styles.columnCount}>
+          <span>Building width</span>
+          <span role="status">{columnText}</span>
+        </div>
+        <div className={styles.columnActions}>
+          <button type="button" aria-label="Remove column" title="Remove column" aria-disabled={preferredBays === minBays}
+            onClick={() => { if (!resize.current) saveBays(bays - 1); }}><Minus size={16} aria-hidden="true"/></button>
+          <button type="button" aria-disabled={preferredBays === maxBays}
+            onClick={() => { if (!resize.current) saveBays(bays + 1); }}><Plus size={16} aria-hidden="true"/>Add column</button>
+        </div>
+      </div>}
+      {editing && <div className={styles.resizeGrip} role="separator" aria-orientation="vertical" aria-label="Resize building"
+        title="Resize building · Drag or use arrow keys" tabIndex={0} aria-valuemin={minBays} aria-valuemax={maxBays}
+        aria-valuenow={preferredBays} aria-valuetext={columnText}
+        onPointerDown={event => {
+          if (!event.isPrimary || event.button !== 0 || resize.current) return;
+          event.preventDefault();
+          const grip = event.currentTarget;
+          grip.focus({ preventScroll: true });
+          grip.setPointerCapture(event.pointerId);
+          // A centered facade grows by about half a column at each edge.
+          const step = Math.max(72, tower.current!.offsetWidth / Math.max(1, visibleBays) / 2);
+          resize.current = { pointer: event.pointerId, x: event.clientX, step, grip };
+          setDraftBays(bays);
+        }}
+        onPointerMove={event => updateResize(event, false)}
+        onPointerUp={event => updateResize(event, true)}
+        onPointerCancel={event => { if (event.pointerId === resize.current?.pointer) cancelResize(); }}
+        onLostPointerCapture={event => { if (event.pointerId === resize.current?.pointer) cancelResize(); }}
+        onKeyDown={event => {
+          if (resize.current) return;
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          if (event.key === "Home") saveBays(minBays);
+          else if (event.key === "End") saveBays(maxBays);
+          else saveBays(bays + (event.key === "ArrowLeft" ? -1 : 1));
+        }}><MoveHorizontal size={16} aria-hidden="true"/></div>}
+    </div>
     <SignFrontage>{sign}</SignFrontage>
     <div className={styles.wall}>
-      {children}
+      {widgetLayout ? <OfficeWidgetGrid layout={widgetLayout} view="windows" rooms={gridRooms(children)}
+        bays={preferredBays} onColumnsChange={setVisibleBays}/> : children}
     </div>
     <div className={styles.lobby} aria-hidden="true">
       <span className={styles.shutter}/><Entrance/><span className={styles.shutter}/>

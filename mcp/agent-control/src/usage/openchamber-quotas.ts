@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { request, type IncomingMessage } from "node:http";
 import { record } from "../activity/local.js";
 import type { QuotaMeter, QuotaWindow } from "./types.js";
@@ -5,7 +6,6 @@ import type { QuotaMeter, QuotaWindow } from "./types.js";
 const CATALOG = "/api/quota/providers";
 const GO = "opencode-go";
 const COPILOT = "github-copilot";
-const MAX_ADDITIONAL_PROVIDERS = 4;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const ACTIVE_CONNECTION = "Active OpenChamber connection";
 
@@ -22,12 +22,12 @@ const PROVIDER_LABELS = new Map([
   ["ollama-cloud", "Ollama Cloud"]
 ]);
 
-type QuotaIdentity = Pick<QuotaMeter, "id" | "provider" | "providerLabel" | "source" | "accountLabel">;
+type QuotaIdentity = Pick<QuotaMeter, "id" | "provider" | "providerLabel" | "source" | "accountLabel" | "harness" | "activeAccount">;
 
 function providerIdentity(provider: string): QuotaIdentity {
   return {
     id: provider === COPILOT ? "github-copilot-account" : `openchamber-${provider}`,
-    provider, providerLabel: PROVIDER_LABELS.get(provider), source: `OpenChamber GET /api/quota/${provider}`
+    provider, providerLabel: PROVIDER_LABELS.get(provider), harness: "openchamber", source: `OpenChamber GET /api/quota/${provider}`
   };
 }
 
@@ -95,14 +95,15 @@ function copilotQuota(identity: QuotaIdentity, planLabel: unknown, reading: Reco
   const credits = record(reading?.credits);
   const used = credits ? nonNegativeNumber(credits.used) : nonNegativeNumber(reading?.creditsUsed);
   const limit = nonNegativeNumber(credits?.limit);
-  if (!window && used === undefined && limit === undefined) {
+  const unlimited = reading?.valueLabel === "Unlimited";
+  if (!window && used === undefined && limit === undefined && !unlimited) {
     return unavailable(identity, "OpenChamber returned no GitHub Copilot AI Credits window.");
   }
   const plan = typeof planLabel === "string" && planLabel.startsWith("Copilot ") ? planLabel.slice(8) : undefined;
-  const complete = window?.percent !== undefined && window.resetsAt && used !== undefined && limit !== undefined;
+  const complete = unlimited || (window?.percent !== undefined && window.resetsAt && used !== undefined && limit !== undefined);
   return {
     ...identity, plan: plan && COPILOT_PLANS.has(plan) ? plan : undefined, status: complete ? "available" : "partial",
-    windows: [{ label: "AI Credits", ...window, unit: "AI credits", used, limit }],
+    windows: [{ label: "AI Credits", ...window, unit: "AI credits", used, limit, ...(unlimited && { unlimited: true }) }],
     note: used !== undefined && limit === undefined && window?.percent === undefined
       ? "OpenChamber reports credits used without a limit or percentage." : undefined
   };
@@ -112,13 +113,19 @@ async function readProvider(port: number, provider: string, configured: Set<unkn
   const identity = providerIdentity(provider);
   if (!configured) return unavailable(identity, "The local OpenChamber quota catalog is unavailable.");
   if (!configured.has(provider)) return unavailable(identity, "No active provider connection is listed in OpenChamber.");
+  identity.accountLabel = ACTIVE_CONNECTION;
+  identity.activeAccount = true;
 
   const payload = record(await readLocalJson(port, `/api/quota/${provider}`, signal).catch(() => undefined));
   if (payload?.providerId !== provider || payload.ok !== true || payload.configured !== true) {
     return unavailable(identity, "OpenChamber could not read this provider's quota.");
   }
 
-  identity.accountLabel = ACTIVE_CONNECTION;
+  return readWindows(identity, payload);
+}
+
+function readWindows(identity: QuotaIdentity, payload: Record<string, unknown>): QuotaMeter {
+  const { provider } = identity;
   const snapshot = record(record(payload.usage)?.windows);
   if (provider === COPILOT) return copilotQuota(identity, payload.planLabel, record(snapshot?.premium_interactions));
 
@@ -137,9 +144,53 @@ async function readProvider(port: number, provider: string, configured: Set<unkn
   };
 }
 
+async function readAccounts(port: number, providers: string[], signal: AbortSignal) {
+  const requested = new Set(providers.map(provider => provider === "codex" ? "openai" : provider));
+  const route = `/api/quota/accounts/usage?providers=${providers.join(",")}`;
+  const payload = record(await readLocalJson(port, route, signal).catch(() => undefined));
+  const accounts = new Map<string, QuotaMeter[]>();
+  const seen = new Set<string>();
+  for (const value of Array.isArray(payload?.accounts) ? payload.accounts : []) {
+    const account = record(value);
+    const provider = account?.providerId === "codex" ? "openai" : account?.providerId;
+    if (typeof provider !== "string" || !requested.has(provider) || !account ||
+        typeof account.integrationId !== "string" || !account.integrationId || account.integrationId.length > 128 ||
+        typeof account.id !== "string" || !account.id || account.id.length > 256) continue;
+    // Account IDs and labels returned by the reader may contain personal data.
+    const id = "openchamber-account-" + createHash("sha256").update(JSON.stringify([provider, account.integrationId, account.id])).digest("hex");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const group = accounts.get(provider) ?? [];
+    const label = typeof account.label === "string" ? account.label.trim() : "";
+    const identity: QuotaIdentity = {
+      id, provider, harness: "openchamber", providerLabel: provider === "openai" ? "Codex" : PROVIDER_LABELS.get(provider),
+      accountLabel: label && label.length <= 70 && !/[@\x00-\x1f\x7f]/.test(label) ? label : `Account ${group.length + 1}`,
+      source: "OpenChamber account quota API"
+    };
+    const reading = record(account.reading);
+    group.push(reading && account.status === "fresh" ? readWindows(identity, reading)
+      : unavailable(identity, "OpenChamber does not have a current quota reading for this account."));
+    accounts.set(provider, group);
+  }
+  return accounts;
+}
+
+function connectedAccounts(active: QuotaMeter, saved: QuotaMeter[] = []): QuotaMeter[] {
+  if (!saved.length) return [active];
+  if (active.harness === "opencode") return [active, ...saved];
+  // The compact response does not establish which credential supplied the reading.
+  if (active.activeAccount && active.windows.length && saved.every(meter => !meter.windows.length)) {
+    return [{
+      ...active,
+      unattributedAccounts: saved.map(({ id, accountLabel, note }) => ({ id, label: accountLabel, note })),
+    }];
+  }
+  return saved;
+}
+
 async function collectConsoleGoQuota(port: number, signal: AbortSignal): Promise<QuotaMeter> {
   const identity = { id: "opencode-go-workspace", provider: GO, providerLabel: PROVIDER_LABELS.get(GO),
-    source: "OpenCode GET /api/experimental/usage/limits" };
+    source: "OpenCode GET /api/experimental/usage/limits", harness: "opencode" } as const;
   try {
     const payload = await readLocalJson(port, "/api/experimental/usage/limits", signal);
     const envelope = record(payload);
@@ -173,11 +224,16 @@ export async function collectConnectedProviderQuotas(): Promise<QuotaMeter[]> {
   const { catalog } = result;
   const configured = Array.isArray(catalog?.providers) ? new Set<unknown>(catalog.providers) : undefined;
   const additional = Array.from(PROVIDER_LABELS.keys())
-    .filter(provider => provider !== GO && provider !== COPILOT && configured?.has(provider))
-    .slice(0, MAX_ADDITIONAL_PROVIDERS);
+    .filter(provider => provider !== GO && provider !== COPILOT && configured?.has(provider));
 
   // The Console workspace may be a different account. Only use it when the
   // OpenChamber catalog route is absent. A transient failure does not establish that.
   const go = result.missing ? collectConsoleGoQuota(port, signal) : readProvider(port, GO, configured, signal);
-  return Promise.all([go, ...[COPILOT, ...additional].map(provider => readProvider(port, provider, configured, signal))]);
+  const [providers, accounts] = await Promise.all([
+    Promise.all([go, ...[COPILOT, ...additional].map(provider => readProvider(port, provider, configured, signal))]),
+    readAccounts(port, ["codex", COPILOT, GO, ...additional], signal)
+  ]);
+  // Only the account-scoped route can report OpenChamber's Codex quota. The
+  // generic Codex route can silently fall back to the local Codex CLI account.
+  return [...providers.flatMap(provider => connectedAccounts(provider, accounts.get(provider.provider))), ...(accounts.get("openai") ?? [])];
 }

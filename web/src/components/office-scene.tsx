@@ -6,6 +6,7 @@ import { projectDirectory } from "@/lib/office";
 import { Furnishings } from "./office-furnishings";
 import { AgentCharacter } from "./agent-character";
 import { OfficeDoor } from "./office-door";
+import { OfficeTaskBoard } from "./office-task-board";
 import { OfficeCoffee } from "./office-coffee";
 import { useBreaks } from "./office-breaks";
 import { useOfficeMotion, useTraveler, type DoorTurn, type Journey, type SceneMember } from "./office-motion";
@@ -540,6 +541,7 @@ export function OfficeScene({ members, deliveries, pauseVisits = false, onSelect
       <div className={styles.floor} aria-hidden="true" />
       <div className={styles.lamplight} aria-hidden="true" />
       <OfficeDoor onNewChat={onNewChat}/>
+      <OfficeTaskBoard members={members} />
       <OfficeRouter active={calling} label={routerLabel} onOpen={onRouter} />
       <div className={styles.interior}>
         <div className={styles.studio}>

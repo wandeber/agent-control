@@ -39,17 +39,17 @@ function samplesFrom(path) {
     return samples;
 }
 /** Measured deltas inside the run window, independent of the currently active rollout. */
-export function codexRunUsage(threadId, start, end, baselinePath) {
-    return codexRunUsageWithEvidence(threadId, start, end, baselinePath)?.usage ?? null;
+export function codexRunUsage(threadId, start, end, baselinePath, home) {
+    return codexRunUsageWithEvidence(threadId, start, end, baselinePath, home)?.usage ?? null;
 }
 const fingerprint = (sample) => JSON.stringify([Date.parse(sample.at), sample.model, sample.counts]);
 /** Private record fingerprints let persistence detect missing segments, even in a truncated file. */
-export function codexRunUsageWithEvidence(threadId, start, end, baselinePath) {
+export function codexRunUsageWithEvidence(threadId, start, end, baselinePath, home) {
     const from = Date.parse(start), until = end === null ? Infinity : Date.parse(end);
     if (!Number.isFinite(from) || Number.isNaN(until) || until < from)
         return null;
     const unique = new Map();
-    for (const path of codexUsagePaths(threadId, baselinePath)) {
+    for (const path of codexUsagePaths(threadId, baselinePath, home)) {
         for (const sample of samplesFrom(path)) {
             if (Date.parse(sample.at) > until)
                 continue;

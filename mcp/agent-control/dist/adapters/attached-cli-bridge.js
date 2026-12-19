@@ -2,7 +2,8 @@ import Database from "../storage/database.js";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { cliEnvironment, serviceCodexHome } from "../usage/codex-cli-profiles.js";
+import { verifyCodexAccount } from "./codex-account.js";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
@@ -10,7 +11,6 @@ import { defaultControlHome } from "../core/paths.js";
 import { ControllerError } from "../core/errors.js";
 import { readCodexSession, isCliSession } from "./codex-session.js";
 import { hasRolloutWriter, discoverCliWriter } from "./cli-writer.js";
-const home = () => process.env.CODEX_HOME ?? join(homedir(), ".codex");
 const bridgeDir = (id) => join(defaultControlHome(), "attached-cli", id);
 function takeLock(path) {
     const database = new Database(path);
@@ -42,8 +42,8 @@ function mutateQueue(dir, action) {
         releaseLock(lock);
     }
 }
-function config(profile) {
-    const basePath = join(home(), "config.toml"), profilePath = profile ? join(home(), `${profile}.config.toml`) : null;
+function config(profile, home = serviceCodexHome()) {
+    const basePath = join(home, "config.toml"), profilePath = profile ? join(home, `${profile}.config.toml`) : null;
     const baseText = existsSync(basePath) ? readFileSync(basePath, "utf8") : "";
     const profileText = profilePath && existsSync(profilePath) ? readFileSync(profilePath, "utf8") : "";
     const base = parse(baseText), inline = profile ? base.profiles?.[profile] : undefined;
@@ -51,11 +51,11 @@ function config(profile) {
         throw new Error("The session's Codex profile is not configured on this host.");
     return { values: { ...base, ...inline, ...parse(profileText) }, fingerprint: createHash("sha256").update(baseText + "\0" + profileText).digest("hex") };
 }
-export function resolveCliContinuity(threadId, requestedProfile, writer) {
+export function resolveCliContinuity(threadId, requestedProfile, writer, account) {
     if (process.platform === "win32")
         throw new Error("Use the owning app-server endpoint for Windows CLI control.");
-    const session = readCodexSession(threadId);
-    if (!isCliSession(session))
+    const session = readCodexSession(threadId, account?.home);
+    if (!isCliSession(session, account))
         throw new ControllerError("This session is not a verified CLI session. Use Codex Desktop messaging or connect its owning app-server.", "unsupported_operation");
     if (!session?.cwd || !session.model || !session.modelProvider)
         throw new Error("Persistent model, provider and directory are required to continue the existing CLI identity.");
@@ -71,19 +71,19 @@ export function resolveCliContinuity(threadId, requestedProfile, writer) {
         for (const file of readdirSync(dir).filter(f => f.endsWith(".json"))) {
             const queued = JSON.parse(readFileSync(join(dir, file), "utf8"));
             if (queued.state === "dispatched" && queued.writer?.pid === writer.pid && queued.writer.started === writer.started
-                && queued.continuity.model === session.model && queued.continuity.profile === profile && config(profile).fingerprint === queued.continuity.fingerprint)
+                && queued.continuity.model === session.model && queued.continuity.profile === profile && queued.continuity.codex_account?.home === account?.home && config(profile, account?.home).fingerprint === queued.continuity.fingerprint)
                 return queued.continuity;
         }
     }
     if (writer?.unsupportedOverrides)
         throw new Error("The CLI has additional configuration overrides not present in persisted session metadata; its original configuration must be recovered before continuation.");
-    const resolved = config(profile);
+    const resolved = config(profile, account?.home);
     const provider = resolved.values.model_provider ?? "openai";
     if (session.modelProvider && provider !== session.modelProvider)
         throw new Error("Configure or supply the original provider profile before continuing this CLI session.");
     if (profile && resolved.values.model !== session.model)
         throw new Error("The profile's model differs from the existing session.");
-    return { thread_id: threadId, cwd: session.cwd, model: session.model, profile, fingerprint: resolved.fingerprint, effort: session.effort, approval_policy: session.approvalPolicy, sandbox_policy: session.sandboxPolicy,
+    return { ...(account ? { codex_account: account } : {}), thread_id: threadId, cwd: session.cwd, model: session.model, profile, fingerprint: resolved.fingerprint, effort: session.effort, approval_policy: session.approvalPolicy, sandbox_policy: session.sandboxPolicy,
         executable: writer?.executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex" };
 }
 function save(path, value) {
@@ -92,9 +92,10 @@ function save(path, value) {
     renameSync(temp, path);
 }
 export function queueCliMessage(continuity, prompt, fence) {
-    if (!isCliSession(readCodexSession(continuity.thread_id)))
+    const current = readCodexSession(continuity.thread_id, continuity.codex_account?.home);
+    if (!isCliSession(current, continuity.codex_account) || (continuity.quota_turn && current?.quotaFailure?.turn !== continuity.quota_turn))
         throw new ControllerError("CLI continuation cannot control this session. Reattach through its owning app-server.", "unsupported_operation");
-    if (config(continuity.profile).fingerprint !== continuity.fingerprint)
+    if (config(continuity.profile, continuity.codex_account?.home).fingerprint !== continuity.fingerprint)
         throw new ControllerError("Codex configuration changed since attachment; reattach after reviewing the same model/provider.", "unsupported_operation");
     const dir = bridgeDir(continuity.thread_id);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -172,10 +173,18 @@ function withDispatchFence(entry, action) {
     if (!db)
         throw new ControllerError("Controller cancellation is being reconciled; dispatch will retry.", "backend_unavailable");
     try {
-        const allowed = db.prepare(`select 1 from agents a join runs r on r.run_id = a.run_id
+        const allowed = db.prepare(`select json_extract(a.backend_handle_json, '$.manual_stop_at') as paused from agents a join runs r on r.run_id = a.run_id
       where a.agent_id = ? and a.run_id = ? and a.unregistered_at is null
       and a.status not in ('stopping', 'stopped') and r.status not in ('stopping', 'stopped')`).get(fence.agent_id, fence.run_id);
-        return allowed ? action() : undefined;
+        if (!allowed)
+            return;
+        if (entry.continuity.quota_turn) {
+            const session = readCodexSession(entry.continuity.thread_id, entry.continuity.codex_account?.home);
+            const paused = allowed.paused;
+            if (!session?.turnStartedAt || (paused && paused >= session.turnStartedAt))
+                return;
+        }
+        return action();
     }
     finally {
         releaseLock(db);
@@ -196,7 +205,8 @@ export async function superviseAttachedCli(threadId) {
             const entry = files.map(file => ({ path: join(dir, file), value: JSON.parse(readFileSync(join(dir, file), "utf8")) })).find(e => ["pending", "dispatched"].includes(e.value.state));
             if (!entry)
                 break;
-            const { path, value } = entry, session = readCodexSession(threadId);
+            const { path, value } = entry;
+            const account = value.continuity.codex_account;
             if (value.state === "dispatched") {
                 // A crash after the dispatch fence has uncertain acceptance. Never resend it.
                 value.state = "uncertain";
@@ -204,7 +214,8 @@ export async function superviseAttachedCli(threadId) {
                 save(path, value);
                 break;
             }
-            if (session && (!isCliSession(session) || !discoverCliWriter(session.path) && hasRolloutWriter(session.path))) {
+            const session = readCodexSession(threadId, account?.home);
+            if (session && (!isCliSession(session, account) || !discoverCliWriter(session.path) && hasRolloutWriter(session.path))) {
                 try {
                     mutateQueue(dir, () => {
                         const current = JSON.parse(readFileSync(path, "utf8"));
@@ -226,7 +237,24 @@ export async function superviseAttachedCli(threadId) {
                 await pause();
                 continue;
             }
-            if (config(value.continuity.profile).fingerprint !== value.continuity.fingerprint) {
+            if (account) {
+                const verified = await verifyCodexAccount(account.id, account).catch(() => undefined);
+                const latest = readCodexSession(threadId, account.home);
+                if (!verified || !isCliSession(latest, verified) || latest?.cwd !== value.continuity.cwd || latest.model !== value.continuity.model ||
+                    latest.path !== session.path || latest.lastIndex !== session.lastIndex || hasRolloutWriter(latest.path) ||
+                    (value.continuity.quota_turn && latest.quotaFailure?.turn !== value.continuity.quota_turn)) {
+                    mutateQueue(dir, () => {
+                        if (JSON.parse(readFileSync(path, "utf8")).state !== "pending")
+                            return;
+                        value.state = "failed";
+                        value.prompt = "";
+                        value.error = "The original Codex account or turn changed.";
+                        save(path, value);
+                    });
+                    continue;
+                }
+            }
+            if (config(value.continuity.profile, account?.home).fingerprint !== value.continuity.fingerprint) {
                 value.state = "failed";
                 value.error = "Codex configuration changed before continuation.";
                 save(path, value);
@@ -259,7 +287,7 @@ export async function superviseAttachedCli(threadId) {
                         value.baseline = session.lastIndex;
                         save(path, value);
                         return new Promise(resolve => {
-                            const child = spawn(value.continuity.executable, args, { cwd: value.continuity.cwd, stdio: ["pipe", "pipe", "pipe"] });
+                            const child = spawn(value.continuity.executable, args, { cwd: value.continuity.cwd, env: { ...process.env, ...cliEnvironment(account?.home) }, stdio: ["pipe", "pipe", "pipe"] });
                             if (child.pid) {
                                 value.writer = { pid: child.pid, started: birth(child.pid) };
                                 save(path, value);
@@ -288,7 +316,7 @@ export async function superviseAttachedCli(threadId) {
                                 if (finished)
                                     return;
                                 finished = true;
-                                const observed = readCodexSession(threadId);
+                                const observed = readCodexSession(threadId, account?.home);
                                 const completed = ok && !wrongIdentity && observed?.status === "completed" && observed.lastIndex > (value.baseline ?? -1);
                                 value.state = completed ? "completed" : observed?.status === "stopped" ? "cancelled" : "failed";
                                 if (value.state === "failed")

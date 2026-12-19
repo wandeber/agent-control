@@ -7,17 +7,18 @@ import { Team as ActivityTeam } from "./activity-shell";
 import { DepartmentWindow, Facade, LightKey, OfficeFloor } from "./office-exterior";
 import { OfficeDialog } from "./office-forms";
 import { OfficeScene, type SceneMember } from "./office-scene";
+import type { OfficeWidgetLayout } from "./office-widgets";
 
 const sources: ActivitySource[] = ["codex", "codex-cli", "pi", "openchamber", "control"];
 
 export const projectWindow = (project: OfficeProject) => "project/" + project.id;
 
-export function CommonOffice({ floor, signals, project, offline, outside, enter, showRoster, open, appearances, onNewChat, onRouter, deliveries, pauseVisits, usageSign }: {
+export function CommonOffice({ floor, signals, project, offline, outside, enter, showRoster, open, appearances, onNewChat, onRouter, deliveries, pauseVisits, usageSign, widgetLayout }: {
   floor: ReturnType<typeof commonOffice>; signals: ActivitySnapshot["sources"]; project?: OfficeProject;
   offline: boolean; outside: boolean; enter: (target: string) => void; showRoster: () => void;
   open: (id: string) => void; appearances?: Record<string, string>; onNewChat?: () => void; onRouter: () => void;
   deliveries?: ActivityDelivery[]; pauseVisits?: boolean;
-  usageSign: ReactNode;
+  usageSign: ReactNode; widgetLayout?: OfficeWidgetLayout;
 }) {
   const members = useMemo(() => floor.present.filter(({item}) => !project || activityProjectId(item) === project.id)
     .map<SceneMember>(({item, parent, state}) => ({
@@ -25,6 +26,7 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
     conversationId: item.id,
     name: item.name || sourceNames[item.source],
     state: offline ? "unknown" : state, model: item.model,
+    tasks: offline ? undefined : item.tasks,
     goalActive: !offline && item.goalActive,
     voiceActive: !offline && item.voiceActive,
     questionPending: !offline && item.questionPending,
@@ -36,13 +38,13 @@ export function CommonOffice({ floor, signals, project, offline, outside, enter,
   const room = project ? projectWindow(project) : "general";
   const windows = floor.projects;
   return <section className="office-building office-common">
-    {outside ? <Facade name="Company" count={windows.length || 1} sign={usageSign}>
+    {outside ? <Facade name="Company" count={windows.length || 1} sign={usageSign} widgetLayout={widgetLayout}>
       {windows.length ? windows.map(group => <DepartmentWindow key={group.id} id={projectWindow(group)}
         name={group.name} project onEnter={enter} questionPending={!offline && group.questionPending}
         signal={departmentSignal(group.states, undefined, offline)}/>)
         : <DepartmentWindow id="general" name="General" signal={signal} onEnter={enter}/>}
     </Facade> :
-      <OfficeFloor sign={usageSign}>
+      <OfficeFloor sign={usageSign} widgetLayout={widgetLayout}>
         <article key={room} className="office-room" data-department={room} aria-label={title}>
           <div className="office-sign">
             <button type="button" onClick={showRoster} aria-label={title + " · Sessions and history"} title="Sessions and history">

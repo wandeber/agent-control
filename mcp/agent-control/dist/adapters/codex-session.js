@@ -5,7 +5,8 @@ import { CodexThreadAdapter } from "./codex-thread-adapter.js";
 import { controlExistingSession } from "./session-control.js";
 import Database from "../storage/database.js";
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, watch } from "node:fs";
-import { homedir } from "node:os";
+import { serviceCodexHome } from "../usage/codex-cli-profiles.js";
+import { boundAccount, codexOwnerKey } from "./codex-account.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ControllerError } from "../core/errors.js";
 const cache = new Map();
@@ -108,10 +109,10 @@ function sessionCandidates(home, threadId) {
 }
 const usagePaths = new Map();
 /** Historical usage may span resumed rollouts; every path must still prove its native thread identity. */
-export function codexUsagePaths(threadId, baselinePath) {
+export function codexUsagePaths(threadId, baselinePath, home = serviceCodexHome()) {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(threadId))
         return [];
-    const home = process.env.CODEX_HOME ?? join(homedir(), ".codex"), key = `${home}:${threadId}`;
+    const key = `${home}:${threadId}`;
     try {
         const active = sessionPath(home, threadId), cached = usagePaths.get(key);
         // Resuming changes the indexed path. Avoid walking the session tree on every dashboard refresh.
@@ -126,10 +127,9 @@ export function codexUsagePaths(threadId, baselinePath) {
     }
 }
 /** Resolve only persisted sessions in the configured Codex home, never a caller-supplied log path. */
-export function readCodexSession(threadId) {
+export function readCodexSession(threadId, home = serviceCodexHome()) {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(threadId))
         return null;
-    const home = process.env.CODEX_HOME ?? join(homedir(), ".codex");
     const key = `${home}:${threadId}`;
     try {
         const path = sessionPath(home, threadId);
@@ -139,7 +139,8 @@ export function readCodexSession(threadId) {
         if (cache.get(key)?.signature === signature)
             return cache.get(key).session;
         const session = { id: threadId, path, model: null, status: "unknown", updatedAt: stat.mtime.toISOString(), messages: [], usage: null, usageSamples: [], events: [], lastIndex: -1 };
-        let matched = false;
+        let matched = false, bucket = "codex";
+        const exhausted = new Set();
         for (const [index, line] of readFileSync(path, "utf8").split("\n").entries()) {
             let row;
             try {
@@ -160,6 +161,8 @@ export function readCodexSession(threadId) {
                 session.modelProvider = p.model_provider;
                 session.source = p.source;
                 session.originator = p.originator;
+                session.owner = codexOwnerKey(p.creator_account_id, p.creator_user_id);
+                session.threadSource = p.thread_source;
             }
             if (row.type === "turn_context" && typeof p.model === "string") {
                 session.model = p.model;
@@ -168,13 +171,37 @@ export function readCodexSession(threadId) {
                 session.sandboxPolicy = p.sandbox_policy;
             }
             if (row.type === "event_msg") {
-                if (p.type === "task_started")
+                if (p.thread_id && p.thread_id !== threadId)
+                    continue;
+                if (p.type === "task_started") {
                     session.status = "running";
-                if (p.type === "task_complete")
-                    session.status = "completed";
-                if (p.type === "turn_aborted")
-                    session.status = "stopped";
-                const eventType = p.type === "task_started" ? "agent.started" : p.type === "task_complete" ? "agent.completed" : p.type === "turn_aborted" ? "agent.stopped" : undefined;
+                    session.turnId = p.turn_id;
+                    session.turnStartedAt = Date.parse(row.timestamp);
+                    session.quotaFailure = undefined;
+                    exhausted.clear();
+                    bucket = "codex";
+                }
+                if (p.type === "token_count" && p.rate_limits) {
+                    const limit = p.rate_limits;
+                    const id = limit.limit_id ?? "codex";
+                    if (limit.rate_limit_reached_type)
+                        bucket = id;
+                    for (const window of ["primary", "secondary"]) {
+                        if (limit[window]?.used_percent >= 100)
+                            exhausted.add(id + "/" + window);
+                    }
+                }
+                if (p.type === "task_complete" || p.type === "turn_aborted") {
+                    session.status = p.type === "turn_aborted" ? "stopped" : p.error ? "failed" : "completed";
+                    session.quotaFailure = undefined;
+                    const reason = p.error?.codex_error_info ?? p.error?.codexErrorInfo;
+                    if (session.status === "failed" && typeof p.turn_id === "string" && p.turn_id === session.turnId &&
+                        (reason === "usage_limit_exceeded" || reason === "usageLimitExceeded")) {
+                        session.quotaFailure = { turn: p.turn_id, at: Date.parse(row.timestamp), bucket, exhaustedWindows: [...exhausted] };
+                    }
+                }
+                const eventType = p.type === "task_started" ? "agent.started" : p.type === "task_complete"
+                    ? p.error ? "agent.failed" : "agent.completed" : p.type === "turn_aborted" ? "agent.stopped" : undefined;
                 if (eventType)
                     session.events.push({ index, type: eventType, turn_id: p.turn_id });
                 if (p.type === "token_count" && p.info?.total_token_usage) {
@@ -222,12 +249,19 @@ export function readCodexSession(threadId) {
     }
 }
 /** Desktop archives require their owning app-server, never a generic CLI resume. */
-export function isCliSession(session) {
-    return Boolean(session && !/desktop|vscode/i.test(session.originator ?? "") &&
-        ["cli", "exec"].includes(session.source ?? ""));
+export function isCliSession(session, account) {
+    if (!session || !["cli", "exec"].includes(session.source ?? ""))
+        return false;
+    if (account && (!session.owner || account.owner !== session.owner))
+        return false;
+    if (!/desktop|vscode/i.test(session.originator ?? ""))
+        return true;
+    // A standalone exec launched by Desktop inherits its originator. Require a
+    // signed-in owner match and an explicit user exec before allowing the bridge.
+    return !!account && session.source === "exec" && session.threadSource === "user";
 }
 export function sessionUsage(handle) {
-    const session = readCodexSession(String(handle.data.thread_id ?? ""));
+    const session = readCodexSession(String(handle.data.thread_id ?? ""), boundAccount(handle.data)?.home);
     if (!session?.usage)
         return null;
     let baseline = handle.data.usage_baseline;
@@ -275,8 +309,8 @@ export function sessionUsage(handle) {
         result.model = "Mixed models";
     return result;
 }
-export function sessionBaseline(threadId) {
-    const session = readCodexSession(threadId);
+export function sessionBaseline(threadId, home) {
+    const session = readCodexSession(threadId, home);
     if (!session)
         return null;
     const baseline = session.usage ?? { input_tokens: 0, output_tokens: 0, total_tokens: 0, cached_input_tokens: 0,
@@ -292,7 +326,7 @@ export class CodexSessionAdapter {
     }
     async start() { throw this.unsupported(); }
     controlHandle(handle) {
-        const session = handle.data.remote_session ? null : readCodexSession(String(handle.data.thread_id));
+        const session = handle.data.remote_session ? null : readCodexSession(String(handle.data.thread_id), boundAccount(handle.data)?.home);
         return { ...handle, data: { ...handle.data, safe_to_resume: Boolean(session && isCliSession(session) && handle.data.cli_configuration_valid === true && !hasRolloutWriter(session.path) && ["completed", "stopped", "failed"].includes(session.status)),
                 model: session?.model ?? handle.data.model, model_provider: session?.modelProvider ?? handle.data.model_provider, cwd: session?.cwd ?? handle.data.cwd } };
     }
@@ -300,15 +334,20 @@ export class CodexSessionAdapter {
         await this.sendMessageWithReceipt(handle, message);
     }
     async sendMessageWithReceipt(handle, message) {
-        if (handle.data.cli_continuity && !handle.data.prefer_app_server && isCliSession(readCodexSession(String(handle.data.thread_id)))) {
-            const id = queueCliMessage(handle.data.cli_continuity, message.message, message.metadata?.dispatch_fence);
+        const account = boundAccount(handle.data);
+        if (handle.data.cli_continuity && !handle.data.prefer_app_server && isCliSession(readCodexSession(String(handle.data.thread_id), account?.home), account)) {
+            const recovery = message.metadata?.quota_recovery;
+            const continuity = handle.data.cli_continuity;
+            const id = queueCliMessage(recovery ? { ...continuity, codex_account: recovery.account, quota_turn: recovery.turn } : continuity, message.message, message.metadata?.dispatch_fence);
             return { delivered: false, queued: true, message_id: id, orchestrator_action: null };
         }
+        if (account)
+            throw new ControllerError("Reattach to the owning CLI account before sending.", "backend_unavailable");
         await controlExistingSession(this.controlHandle(handle), "send", message.message);
         return { delivered: true };
     }
     async interrupt(handle) {
-        const session = handle.data.remote_session ? null : readCodexSession(String(handle.data.thread_id));
+        const session = handle.data.remote_session ? null : readCodexSession(String(handle.data.thread_id), boundAccount(handle.data)?.home);
         const writer = session ? discoverCliWriter(session.path) : null;
         if (session && writer) {
             interruptCliWriter(session.path, writer);
@@ -316,6 +355,8 @@ export class CodexSessionAdapter {
         }
         if (!handle.data.prefer_app_server && session && ["completed", "stopped", "failed"].includes(session.status))
             return this.getStatus(handle);
+        if (boundAccount(handle.data))
+            throw new ControllerError("No verified exclusive CLI writer.", "backend_unavailable");
         await controlExistingSession(this.controlHandle(handle), "interrupt");
         return { status: "running", message: "Interrupt accepted by the session's owning app-server; awaiting its turn result." };
     }
@@ -332,13 +373,13 @@ export class CodexSessionAdapter {
             const result = await new CodexThreadAdapter().getStatus(handle);
             return { ...result, status: this.observedStatus(result.status, handle) };
         }
-        const session = readCodexSession(String(handle.data.thread_id));
+        const session = readCodexSession(String(handle.data.thread_id), boundAccount(handle.data)?.home);
         const queue = cliQueueState(String(handle.data.thread_id));
-        if (queue.pending && isCliSession(session))
+        if (queue.pending && isCliSession(session, boundAccount(handle.data)))
             ensureCliBridge(String(handle.data.thread_id));
         // Missing final evidence is unknown, never a fabricated completion or interruption.
         const after = typeof handle.data.observed_event_index === "number" ? handle.data.observed_event_index : -1;
-        return { status: this.observedStatus(queue.uncertain || queue.failed ? "blocked" : queue.pending ? isCliSession(session) ? "running" : "blocked" : session?.status ?? "unknown", handle), updatedAt: session?.updatedAt,
+        return { status: this.observedStatus(queue.uncertain || queue.failed ? "blocked" : queue.pending ? isCliSession(session, boundAccount(handle.data)) ? "running" : "blocked" : session?.status ?? "unknown", handle), updatedAt: session?.updatedAt,
             data: { queued_messages: queue, observed_events: session?.events.filter(event => event.index > after).map(event => event.type === "agent.stopped" && !handle.data.cancel_requested
                     ? { ...event, type: "agent.status_changed", status: "waiting_for_input", reason: "turn_interrupted" } : event) ?? [], observed_event_index: session?.lastIndex ?? after } };
     }
@@ -348,7 +389,7 @@ export class CodexSessionAdapter {
         return status === "stopped" ? "waiting_for_input" : status;
     }
     async readLatest(handle, options) { if (handle.data.remote_session)
-        return new CodexThreadAdapter().readLatest(handle, options); return readCodexSession(String(handle.data.thread_id))?.messages.slice(-options.limit) ?? []; }
+        return new CodexThreadAdapter().readLatest(handle, options); return readCodexSession(String(handle.data.thread_id), boundAccount(handle.data)?.home)?.messages.slice(-options.limit) ?? []; }
     readUsage(handle) { return handle.data.remote_session ? null : sessionUsage(handle); }
     watchStatus(handle, onChange) {
         let previous = "", busy = false, closed = false, dirty = false, wakeScheduled = false, delay = 1000, lastPollAt = 0;
@@ -394,7 +435,7 @@ export class CodexSessionAdapter {
                 else
                     delay = Math.min(delay * 2, 30_000);
                 if (!closed && !handle.data.remote_session) {
-                    const path = readCodexSession(String(handle.data.thread_id))?.path;
+                    const path = readCodexSession(String(handle.data.thread_id), boundAccount(handle.data)?.home)?.path;
                     if (path !== watchedPath) {
                         fileWatcher?.close();
                         fileWatcher = undefined;

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { ActivitySource, ActivityState } from "@/lib/activity";
+import type { ActivitySource, ActivityState, ActivityTask } from "@/lib/activity";
+import { officeCoordinates } from "@/lib/office-coordinates";
 import { useOfficePresence } from "./office-presence";
 import type { BreakActivity } from "./office-breaks";
 
@@ -13,6 +14,7 @@ export type SceneMember = {
   lead?: boolean;
   goalActive?: boolean;
   voiceActive?: boolean;
+  tasks?: ActivityTask[];
   questionPending?: boolean;
   selectable?: boolean;
   model?: string;
@@ -57,33 +59,29 @@ export type Journey = {
   legs: Leg[];
 };
 
-function roomOrigin(room: HTMLDivElement): Point {
-  const bounds = room.getBoundingClientRect();
-  return { x: bounds.left + room.clientLeft, y: bounds.top + room.clientTop };
-}
-
 // Ground points further down the floor paint in front. Keep subpixel
 // precision for the moments when two characters cross.
 function floorDepth(y: number) {
   return 8 + Math.round(y * 8);
 }
 
-function measureSpots(room: HTMLDivElement, origin: Point, aisleX: number) {
+function measureSpots(room: HTMLDivElement, local: ReturnType<typeof officeCoordinates>, aisleX: number) {
   const spots = new Map<string, SpotPosition>();
   const depths: [HTMLElement | SVGElement, string, number][] = [];
   const desks = room.querySelector<HTMLElement>("[data-office-desks]")!;
   const halfGap = parseFloat(getComputedStyle(desks).columnGap) / 2;
   desks.querySelectorAll<HTMLElement>("[data-station-owner]").forEach(station => {
     const desk = station.querySelector("[data-office-workstation]")?.getBoundingClientRect();
-    if (desk) depths.push([station, "--workstation-depth", desk.bottom - origin.y]);
+    if (desk) depths.push([station, "--workstation-depth", local.y(desk.bottom)]);
   });
   const counter = room.querySelector<SVGPathElement>("[data-coffee-outlet]")!.ownerSVGElement!;
-  depths.push([counter, "--counter-depth", counter.getBoundingClientRect().bottom - origin.y]);
+  depths.push([counter, "--counter-depth", local.y(counter.getBoundingClientRect().bottom)]);
   room.querySelectorAll<HTMLElement>("[data-office-agent]").forEach(spot => {
     const sprite = spot.querySelector(":scope > [data-office-sprite], :scope > [data-office-workstation] [data-office-sprite]")
       ?.firstElementChild?.getBoundingClientRect();
     if (!sprite) return;
-    const point = { x: sprite.left + sprite.width / 2 - origin.x, y: sprite.bottom - origin.y };
+    const point = { x: local.x(sprite.left + sprite.width / 2), y: local.y(sprite.bottom) };
+    const size = sprite.width / local.scale;
     depths.push([spot, "--character-depth", point.y]);
     const slot = spot.closest("[data-station-owner]")?.getBoundingClientRect();
     let lane: DeskLane | undefined;
@@ -92,14 +90,14 @@ function measureSpots(room: HTMLDivElement, origin: Point, aisleX: number) {
       // chair has to step sideways behind the tabletop to reach that gap.
       const desk = spot.querySelector("[data-office-workstation]")?.getBoundingClientRect();
       const x = !desk ? point.x : point.x < aisleX
-        ? slot.right - origin.x + halfGap : slot.left - origin.x - halfGap;
+        ? local.x(slot.right) + halfGap : local.x(slot.left) - halfGap;
       lane = {
-        exit: desk ? { x, y: Math.min(point.y - 7, desk.bottom - origin.y - sprite.width * .32) } : undefined,
-        floor: { x, y: slot.bottom - origin.y + 4 },
+        exit: desk ? { x, y: Math.min(point.y - 7, local.y(desk.bottom) - size * .32) } : undefined,
+        floor: { x, y: local.y(slot.bottom) + 4 },
       };
     }
     spots.set(spot.dataset.officeAgent!, {
-      point, size: sprite.width, visiting: spot.dataset.visiting, activity: spot.dataset.break, lane,
+      point, size, visiting: spot.dataset.visiting, activity: spot.dataset.break, lane,
     });
   });
   for (const [element, property, y] of depths) element.style.setProperty(property, String(floorDepth(y)));
@@ -328,15 +326,15 @@ export function useOfficeMotion(members: SceneMember[], enterOnMount: boolean, h
     if (!room.current || !aisle.current) return;
     if (!visible.length && onEmpty) { onEmpty(); return; }
     const node = room.current;
-    const origin = roomOrigin(node);
-    const aisleX = aisle.current.getBoundingClientRect().left - origin.x;
+    const local = officeCoordinates(node);
+    const aisleX = local.x(aisle.current.getBoundingClientRect().left);
     const doorBounds = node.querySelector<HTMLElement>("[data-office-door]")!.getBoundingClientRect();
-    const door = { x: doorBounds.left + doorBounds.width / 2 - origin.x, y: doorBounds.bottom - origin.y - 3 };
+    const door = { x: local.x(doorBounds.left + doorBounds.width / 2), y: local.y(doorBounds.bottom) - 3 };
     const outlet = node.querySelector<SVGPathElement>("[data-coffee-outlet]")!;
     const spout = outlet.getBoundingClientRect();
-    const counter = { x: spout.left + spout.width / 2 - origin.x, y: outlet.ownerSVGElement!.getBoundingClientRect().bottom - origin.y };
+    const counter = { x: local.x(spout.left + spout.width / 2), y: local.y(outlet.ownerSVGElement!.getBoundingClientRect().bottom) };
     const previous = positions.current;
-    const next = measureSpots(node, origin, aisleX);
+    const next = measureSpots(node, local, aisleX);
     for (const id of next.keys()) if (!ids.has(id)) next.delete(id);
     positions.current = next;
     if (focusedMember.current && document.activeElement === document.body) {
@@ -375,7 +373,7 @@ export function useOfficeMotion(members: SceneMember[], enterOnMount: boolean, h
       }
       const rect = moving?.getBoundingClientRect();
       const current = moving && rect
-        ? { point: { x: rect.left + rect.width / 2 - origin.x, y: rect.bottom - origin.y }, size: rect.width,
+        ? { point: { x: local.x(rect.left + rect.width / 2), y: local.y(rect.bottom) }, size: rect.width / local.scale,
           lane: activeLanes.get(moving), activity: moving.hasAttribute("data-cup") ? "coffee" : undefined } : undefined;
       changes.push(planJourney(member, before, after, aisleX, door, counter, current));
     }
@@ -402,8 +400,8 @@ export function useOfficeMotion(members: SceneMember[], enterOnMount: boolean, h
     const observer = new ResizeObserver(() => {
       if (node.clientWidth === width) return;
       width = node.clientWidth;
-      const origin = roomOrigin(node);
-      const next = measureSpots(node, origin, marker.getBoundingClientRect().left - origin.x);
+      const local = officeCoordinates(node);
+      const next = measureSpots(node, local, local.x(marker.getBoundingClientRect().left));
       for (const id of next.keys()) if (!positions.current.has(id)) next.delete(id);
       positions.current = next;
       stopWalking();

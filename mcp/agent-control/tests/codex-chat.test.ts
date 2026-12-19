@@ -1,13 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codexChatOptions, sendCodexChat } from "../src/activity/codex-chat.js";
 import type { Observation } from "../src/activity/local.js";
 import { hasRolloutWriter } from "../src/adapters/cli-writer.js";
+import { defaultCodexControlSocket, existingCodexControlUrl } from "../src/adapters/codex-socket.js";
 
 const rpc = vi.hoisted(() => vi.fn<(method: string, params: Record<string, unknown>) => unknown>());
+const connected = vi.hoisted(() => vi.fn());
 vi.mock("../src/adapters/codex-thread-adapter.js", () => ({ CodexAppServerClient: class {
+  constructor(url: string) { connected(url); }
   async initialize() {}
   async requestConnected(method: string, params: Record<string, unknown>) { return rpc(method, params); }
   close() {}
@@ -55,11 +58,25 @@ function terminalCli() {
   return { ...directThread, source: "exec", originator: "codex_exec", path, canAcceptDirectInput: false, status: { type: "notLoaded" } };
 }
 
+function secondaryCli() {
+  const profile = join(realpathSync(home), "softec");
+  const socket = defaultCodexControlSocket(profile);
+  const path = join(profile, "sessions", "rollout.jsonl");
+  mkdirSync(join(profile, "sessions"), { recursive: true });
+  mkdirSync(join(profile, "app-server-control"));
+  writeFileSync(socket, "Mock transport");
+  writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id } }) + "\n");
+  const item: Observation = { ...cli, id: `codex:${"f".repeat(32)}:${id}`, codexProfile: "Softec",
+    codexOwner: { home: profile, threadId: id, rolloutPath: path } };
+  return { item, socket, thread: { ...directThread, source: "cli", originator: "codex_cli", path } };
+}
+
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "codex-chat-"));
   vi.stubEnv("CODEX_HOME", home);
   vi.stubEnv("AGENT_CONTROL_HOME", home);
   rpc.mockReset();
+  connected.mockClear();
   vi.mocked(hasRolloutWriter).mockReset().mockReturnValue(false);
 });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
@@ -121,5 +138,47 @@ describe("standalone Codex chat", () => {
     server({ thread: terminalCli(), sandbox: { type: "readOnly", networkAccess: true } });
     await expect(sendCodexChat(cli, { text: "Follow up" })).rejects.toThrow("original permissions");
     expect(writes().map(([method]) => method)).toEqual(["thread/resume"]);
+  });
+
+  it("uses only the secondary home's existing app server and sends to its verified rollout", async () => {
+    const { item, socket, thread } = secondaryCli();
+    server({ thread });
+    const options = await codexChatOptions(item);
+    expect(options.model).toBe("current");
+    expect(options.reason).toBeUndefined();
+    await sendCodexChat(item, { text: "Follow up" });
+    expect(connected.mock.calls).toEqual([[existingCodexControlUrl(socket)], [existingCodexControlUrl(socket)]]);
+    expect(writes()).toEqual([["turn/start", { threadId: id, clientUserMessageId: expect.any(String),
+      input: [{ type: "text", text: "Follow up", text_elements: [] }] }]]);
+  });
+
+  it("rejects a matching UUID and working directory from another home's rollout", async () => {
+    const { item, thread } = secondaryCli();
+    server({ thread: { ...thread, path: terminalCli().path } });
+    await expect(codexChatOptions(item)).resolves.toMatchObject({ models: [], reason: expect.stringContaining("reply route") });
+    await expect(sendCodexChat(item, { text: "Follow up" })).rejects.toThrow("reply route");
+    expect(writes()).toEqual([]);
+  });
+
+  it("does not offer CLI input for a Desktop-tagged exec in a secondary home", async () => {
+    const { item } = secondaryCli();
+    const desktopExec: Observation = { ...item, source: "codex" };
+    await expect(codexChatOptions(desktopExec)).resolves.toMatchObject({ reason: expect.stringContaining("original Codex client") });
+    await expect(sendCodexChat(desktopExec, { text: "Follow up" })).rejects.toThrow("original Codex client");
+    expect(connected).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to the service socket or resume an unloaded secondary CLI", async () => {
+    const { item, socket, thread } = secondaryCli();
+    server({ thread: { ...thread, status: { type: "notLoaded" }, canAcceptDirectInput: false } });
+    await expect(codexChatOptions(item)).resolves.toMatchObject({ models: [], reason: expect.stringContaining("CLI profile") });
+    await expect(sendCodexChat(item, { text: "Follow up" })).rejects.toThrow("reply route");
+    expect(rpc.mock.calls.every(([method]) => method === "thread/read")).toBe(true);
+    expect(writes()).toEqual([]);
+    rmSync(socket);
+    connected.mockClear();
+    await expect(codexChatOptions(item)).resolves.toMatchObject({ reason: expect.stringContaining("reply route") });
+    await expect(sendCodexChat(item, { text: "Follow up" })).rejects.toThrow("reply route");
+    expect(connected).not.toHaveBeenCalled();
   });
 });

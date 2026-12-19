@@ -24,7 +24,7 @@ interface Acknowledgement {
 }
 
 export function codexDeliveries(
-  db: Database.Database, now: number, knownThreads: ReadonlySet<string>, recentThreads: Iterable<string>
+  db: Database.Database, now: number, knownThreads: ReadonlySet<string>, recentThreads: Iterable<string>, namespace = ""
 ): ActivityDelivery[] {
   // Use the thread index to bound projection reads, even on large histories.
   const recent = `thread_id=@thread and rollout_ordinal >= coalesce((
@@ -66,8 +66,8 @@ export function codexDeliveries(
     // internal rollout message. It carries no independently verified sender.
     const directInputs = direct.all({ thread: to, since: now - DELIVERY_WINDOW_MS, until: now }) as
       { item_id: string; created_at_ms: number }[];
-    for (const row of directInputs) deliveries.push({ id: `codex-input:${to}:${row.item_id}`,
-      to: `codex:${to}`, observedAt: row.created_at_ms });
+    for (const row of directInputs) deliveries.push({ id: `codex-input:${namespace}${to}:${row.item_id}`,
+      to: `codex:${namespace}${to}`, observedAt: row.created_at_ms });
     const received = inbound.all({ thread: to, since: now - ACK_WINDOW_MS, until: now }) as Incoming[];
     for (const row of received) {
       const from = row.header && delegatedBy.exec(row.header)?.[1];
@@ -84,8 +84,8 @@ export function codexDeliveries(
       // several sends land in the same running turn.
       receipts.splice(match, 1);
       if (row.created_at_ms < now - DELIVERY_WINDOW_MS) continue;
-      deliveries.push({ id: `codex-delivery:${to}:${row.item_id}`,
-        from: `codex:${from}`, to: `codex:${to}`, observedAt: row.created_at_ms });
+      deliveries.push({ id: `codex-delivery:${namespace}${to}:${row.item_id}`,
+        from: `codex:${namespace}${from}`, to: `codex:${namespace}${to}`, observedAt: row.created_at_ms });
     }
   }
   return deliveries;

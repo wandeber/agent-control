@@ -1,0 +1,112 @@
+.board {
+  position: absolute;
+  top: calc(var(--wall-height) * .24);
+  left: 34%;
+  width: clamp(63px, 16cqw, 146px);
+  transform: translateX(-50%);
+  z-index: 3;
+}
+
+.board:has(button[aria-expanded="true"]) {
+  z-index: var(--office-overlay-depth);
+}
+
+.board > button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.board > button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  filter: brightness(1.2);
+}
+
+.board svg {
+  display: block;
+  width: 100%;
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: min(0px, calc(16px - 14cqw));
+  width: min(320px, 76cqw);
+  padding: 12px;
+  border: 1px solid #98694e;
+  border-radius: 6px;
+  box-shadow: 0 10px 24px #211921a6;
+  background: #282432;
+  color: #fff2dd;
+  font-size: 13px;
+}
+
+.panel h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.threadName,
+.threadPicker select {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.threadPicker select {
+  width: 100%;
+  color-scheme: dark;
+  border: 1px solid #725f65;
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: inherit;
+  background: #39313e;
+}
+
+.progress {
+  margin: 5px 0 2px;
+  color: #d6bdab;
+  font-size: 12px;
+}
+
+.tasks {
+  max-height: min(220px, 39vh);
+  margin: 5px 0 0;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.tasks:focus-visible {
+  outline: 2px solid #abe2b7;
+  outline-offset: -2px;
+}
+
+.tasks > li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  border-top: 1px solid #fff2dd18;
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+
+.tasks small {
+  flex: none;
+  color: #d6bdab;
+  font-size: 11px;
+}
+
+.tasks [data-task-status="completed"] small {
+  color: #abe2b7;
+}
+
+.tasks [data-task-status="inProgress"] small {
+  color: #ffd28e;
+}

@@ -31,7 +31,8 @@ interface Row {
 }
 
 function sourceThread(activityId: string) {
-  return activityId.startsWith("codex:") ? activityId.slice("codex:".length) : "";
+  // The host-provided receipt APIs use the service home's native thread IDs.
+  return /^codex:([^:]+)$/.exec(activityId)?.[1] ?? "";
 }
 
 function delivery({ native_id, activity_id, binding_json, prompt, answer_json, recorded_at, confirmed_at }: Row): NativeInboxDelivery {

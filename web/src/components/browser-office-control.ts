@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { OfficeConsoleTarget } from "../../../mcp/agent-control/src/office-console-protocol";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { MailConsoleIntent, OfficeConsoleTarget } from "../../../mcp/agent-control/src/office-console-protocol";
 import type { InboxOperation, InboxView } from "../../../mcp/agent-control/src/office-inbox-protocol";
+import type { WidgetOperation, WidgetResult } from "../../../mcp/agent-control/src/office-widget-protocol";
 import { controlInbox, type InboxControl } from "./office-inbox-control";
 import { controlApiBase } from "@/lib/api";
 import { desktopWindow } from "@/lib/desktop-console";
@@ -8,9 +9,10 @@ import { shouldTryMcpApp } from "@/lib/mcp-app";
 import type { Channel } from "@/lib/office";
 
 type Command = { id: string; expiresAt: number } &
-  ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" } | { action: "inbox"; operation: InboxOperation });
+  ({ action: "widget"; operation: WidgetOperation } | { action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" } | { action: "inbox"; operation: InboxOperation } |
+    ({ action: "open_mail" } & MailConsoleIntent));
 type ReloadMarker = Extract<Command, { action: "reload" }> & { office?: OfficeResume };
-type Receipt = { id: string; status: "applied" | "unavailable"; message?: string; inbox?: InboxView };
+type Receipt = { id: string; status: "applied" | "unavailable"; message?: string; inbox?: InboxView; widget?: WidgetResult };
 export type OfficeResume = {
   projectId?: string;
   scrollTop: number;
@@ -31,12 +33,17 @@ function readReloadMarker(raw: string | false | null): ReloadMarker | undefined 
   } catch { /* Stale or incomplete state should not prevent the browser from connecting. */ }
 }
 
-export function useBrowserOfficeControl(screen: string | null, openOffice: () => void) {
+export function useBrowserOfficeControl(screen: string | null, openOffice: () => void, openMail: () => void,
+  applyWidget: (operation: WidgetOperation) => WidgetResult) {
   const [intent, setIntent] = useState<OfficeIntent>();
+  const [mailIntent, setMailIntent] = useState<MailConsoleIntent>();
+  const mailReader = useRef<string>(undefined);
   const receipt = useRef<Receipt>(undefined);
   const resume = useRef<(() => OfficeResume) | undefined>(undefined);
   const inbox: InboxControl = useRef(undefined);
   const currentScreen = useRef(screen);
+  const widgetHandler = useRef(applyWidget);
+  useLayoutEffect(() => { widgetHandler.current = applyWidget; }, [applyWidget]);
   const documentInstance = useRef<{
     tabId: string; pageId: string;
     restored?: ReloadMarker;
@@ -47,6 +54,15 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
     receipt.current = { id, status: message ? "unavailable" : "applied", message };
     setIntent(current => current?.id === id ? undefined : current);
   }, []);
+
+  const finishMail = useCallback((id: string, message?: string) => {
+    receipt.current = { id, status: message ? "unavailable" : "applied", message };
+    setMailIntent(current => current?.id === id ? undefined : current);
+  }, []);
+
+  useEffect(() => {
+    if (mailIntent && screen !== "mail") finishMail(mailIntent.id, "The desktop left the Mail reader.");
+  }, [screen, mailIntent, finishMail]);
 
   useEffect(() => {
     if (desktopWindow() === "chat" || shouldTryMcpApp() || location.protocol !== "http:" || location.hostname !== "localhost") return;
@@ -91,14 +107,15 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ tabId, pageId, visible, focused: document.hasFocus(),
             desktop: desktopWindow() === "main" || undefined,
-            inboxViewId: currentScreen.current === "office" ? inbox.current?.view_id ?? null : null, receipt: sent })
+            inboxViewId: currentScreen.current === "office" ? inbox.current?.view_id ?? null : null,
+            mailReaderId: currentScreen.current === "mail" ? mailReader.current : undefined, receipt: sent })
         });
         if (!response.ok) {
           missingRoute = response.status === 404 || response.status === 405;
           return;
         }
         const { command } = await response.json() as { command?: Command };
-        if (sent?.inbox && receipt.current === sent) receipt.current = undefined;
+        if ((sent?.inbox || sent?.widget) && receipt.current === sent) receipt.current = undefined;
         if (abort.signal.aborted || !command || command.expiresAt <= Date.now()) return;
         if (command.id !== active && document.visibilityState === "visible") {
           active = command.id;
@@ -110,12 +127,26 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
               receipt.current = { id: active, status: "unavailable", message: error instanceof Error ? error.message.slice(0, 512) : "Inbox unavailable." };
             }
             acknowledge = true;
+          } else if (command.action === "widget") {
+            try {
+              if (desktopWindow() !== "main") throw new Error("Widget actions require the main desktop window.");
+              const widget = widgetHandler.current(command.operation);
+              receipt.current = { id: active, status: "applied", widget };
+            } catch (error) {
+              receipt.current = { id: active, status: "unavailable", message: error instanceof Error ? error.message.slice(0, 512) : "Widget unavailable." };
+            }
+            acknowledge = true;
           } else if (command.action === "reload") {
             sessionStorage.setItem(reloadKey, JSON.stringify({
               ...command, office: currentScreen.current === "office" ? resume.current?.() : undefined
             }));
             leaving = true;
             location.reload();
+          } else if (command.action === "open_mail") {
+            if (desktopWindow() === "main") {
+              openMail();
+              setMailIntent(command);
+            } else finishMail(command.id, "Opening Mail requires the main desktop window.");
           } else {
             openOffice();
             setIntent(command);
@@ -147,9 +178,9 @@ export function useBrowserOfficeControl(screen: string | null, openOffice: () =>
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
     };
-  }, [finish, openOffice]);
+  }, [finish, finishMail, openMail, openOffice]);
 
-  return { intent, finish, resume, inbox };
+  return { intent, finish, resume, inbox, mailIntent, finishMail, mailReader };
 }
 
 export type BrowserOfficeControl = ReturnType<typeof useBrowserOfficeControl>;

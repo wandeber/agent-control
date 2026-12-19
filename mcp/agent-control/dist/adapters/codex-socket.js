@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
-export function defaultCodexControlSocket() {
-    return join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "app-server-control", "app-server-control.sock");
+export function defaultCodexControlSocket(home = process.env.CODEX_HOME ?? join(homedir(), ".codex")) {
+    return join(home, "app-server-control", "app-server-control.sock");
 }
 /** An explicit socket URL never asks Agent Control to start the daemon. */
 export function existingCodexControlUrl(path = defaultCodexControlSocket()) {

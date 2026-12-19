@@ -1,0 +1,67 @@
+.settingsButton {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 24px;
+  min-height: 26px;
+  padding: 3px 4px;
+}
+
+.settingsButton:is(:hover, [aria-expanded="true"]) { background: #ffffff19; }
+
+.settings {
+  padding: 5px 8px;
+  border-block-end: 1px solid #ffffff24;
+  background: #ffffff08;
+  font-size: 12px;
+}
+
+.settings label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.limit {
+  flex: none;
+  max-width: 100%;
+  min-height: 26px;
+  padding-inline: 5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  color-scheme: dark;
+  cursor: pointer;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.seen {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 3px;
+  border-radius: 4px;
+  background: #ffffff10;
+  color: inherit;
+}
+
+.seen:hover,
+.seen:focus-visible { background: #ffffff27; }
+.settingsButton:focus-visible,
+.limit:focus-visible,
+.seen:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .seen { opacity: var(--inbox-widget-seen-opacity, 0); }
+  .seen:is(:hover, :focus-visible) { opacity: 1; }
+}
+
+@media (any-pointer: coarse) {
+  .seen { min-width: 32px; min-height: 32px; opacity: 1; }
+}

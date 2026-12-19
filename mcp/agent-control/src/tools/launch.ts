@@ -12,11 +12,11 @@ export function requesterOptions(input: Record<string, unknown>) {
 }
 
 export async function launchWorkerTool(controller: AgentController, input: Record<string, unknown>) {
-  return launchWorker({ backend: String(input.backend ?? defaultWorkerBackend(input.profile as string | undefined)), title: String(input.title),
+  return launchWorker({ backend: String(input.backend ?? defaultWorkerBackend((input.codex_account ?? input.profile) as string | undefined)), title: String(input.title),
     prompt: input.prompt as string | undefined, promptFile: input.prompt_file as string | undefined,
     phase: String(input.phase ?? "task"), role: input.role as string | undefined,
     repo: (input.repo_dir as string | undefined) ?? process.cwd(), runId: input.run_id as string | undefined,
-    profile: input.profile as string | undefined, sandbox: input.sandbox as "read_only" | "workspace" | undefined,
+    codexAccount: input.codex_account as string | undefined, profile: input.profile as string | undefined, sandbox: input.sandbox as "read_only" | "workspace" | undefined,
     approvalPolicy: input.approval_policy as "on-request" | undefined,
     model: input.model as string | undefined, reasoningEffort: input.reasoning_effort as string | undefined,
     server: input.server as string | undefined, objective: input.objective as string | undefined,

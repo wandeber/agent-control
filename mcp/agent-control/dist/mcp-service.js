@@ -1,3 +1,4 @@
+import { CodexQuotaRecovery } from "./usage/codex-recovery.js";
 import { createServer } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -118,6 +119,8 @@ export async function startSharedMcpService(options) {
         server.close();
         throw error;
     }
+    const recovery = new CodexQuotaRecovery(runtime.store, runtime.controller);
+    recovery.start();
     const timer = setInterval(() => {
         const cutoff = Date.now() - 30 * 60_000;
         for (const [id, session] of sessions)
@@ -140,6 +143,7 @@ export async function startSharedMcpService(options) {
                     retire(session);
                 await Promise.allSettled([...retiring]);
                 sessions.clear();
+                await recovery.close();
                 await runtime.controller.dispose();
                 runtime.store.close();
                 server.closeIdleConnections();

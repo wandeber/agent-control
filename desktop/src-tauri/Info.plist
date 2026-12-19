@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Read events from the calendars you select for your local agenda. Agent Control never edits your calendars.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Read recent messages in Mail or Outlook when you enable that account. Agent Control does not send or modify messages.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Record a voice note when you choose Dictate, then insert the transcription into your draft for review.</string>
   <key>NSAppTransportSecurity</key>

@@ -1,3 +1,4 @@
+import { CodexQuotaRecovery } from "./usage/codex-recovery.js";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -96,6 +97,8 @@ export async function startSharedMcpService(options: { port: number; token: stri
   // Exclusively bind before migrations/recovery: duplicate launches do no DB work.
   try { runtime = options.createRuntime(); }
   catch (error) { server.close(); throw error; }
+  const recovery = new CodexQuotaRecovery(runtime.store, runtime.controller);
+  recovery.start();
   const timer = setInterval(() => {
     const cutoff = Date.now() - 30 * 60_000;
     for (const [id, session] of sessions) if (!session.activeCalls && !session.streams && session.touched < cutoff) {
@@ -114,6 +117,7 @@ export async function startSharedMcpService(options: { port: number; token: stri
         for (const session of sessions.values()) retire(session);
         await Promise.allSettled([...retiring]);
         sessions.clear();
+        await recovery.close();
         await runtime.controller.dispose(); runtime.store.close();
         server.closeIdleConnections();
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

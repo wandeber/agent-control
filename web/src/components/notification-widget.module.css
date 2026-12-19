@@ -1,0 +1,62 @@
+.widget {
+  flex: 1 1 100%;
+  min-width: 0;
+  border: 2px solid #977d9d;
+  background: #28253a;
+  color: #fff0dd;
+  box-shadow: 0 2px #30243c, inset 0 1px #66536f;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-height: var(--widget-heading, 34px);
+  padding: 3px 6px;
+  border-bottom: 1px solid #756185;
+  background: #463758;
+}
+.heading h2, .actions, .sourceLink { display: flex; align-items: center; gap: 4px; }
+.heading h2 { font-size: 13px; font-weight: 750; }
+.heading svg, .sourceLink svg { flex: none; }
+.heading button { display: grid; place-items: center; min-width: 25px; min-height: 26px; border-radius: 4px; }
+.heading button:enabled:hover, .mailSubject:hover, .sourceLink:hover { background: #ffffff19; }
+.heading button:disabled { opacity: .44; }
+.actions { margin-inline-start: auto; }
+.count { color: #e8cee9; font-size: 11px; }
+.widget :is(button, input, select, ol):focus-visible { outline: 2px solid #f5d5ff; outline-offset: -2px; }
+
+.settings { display: grid; gap: 7px; padding-block: 6px; }
+.settings fieldset { min-width: 0; border: 1px solid #756185; border-radius: 4px; padding: 3px 6px 5px; }
+.settings legend { padding-inline: 3px; font-weight: 700; }
+.settings fieldset label { justify-content: flex-start; flex-wrap: nowrap; }
+.settings input { flex: none; accent-color: #bda2ea; }
+.settings p, .accounts { margin-block: 4px; }
+.accounts { display: grid; gap: 4px; }
+.sourceLink { padding: 2px 4px; border-radius: 3px; text-align: start; text-decoration: underline; text-underline-offset: 2px; }
+.sourceStatus { color: #ebd6bc; }
+
+.feed { max-height: min(58dvh, 30rem); overflow: auto; scrollbar-width: thin; padding-inline: 7px; }
+.feed > li { padding-block: 6px; }
+.feed > li + li { border-top: 1px solid #54466b; }
+.feed > li:is(:hover, :focus-within) { --inbox-widget-seen-opacity: 1; }
+.messageHeader { --source-size: 19px; --heading-gap: 5px; }
+.messageHeading { display: flex; align-items: center; gap: var(--heading-gap); min-width: 0; }
+.messageHeading time { flex: 0 1 auto; max-width: 48%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: end; color: #e6d5e8; font-size: 10px; }
+.messageTitle, .messageAuthor { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; }
+.messageTitle { flex: 1 1 0; }
+.messageAuthor { display: block; margin-inline-start: calc(var(--source-size) + var(--heading-gap)); color: #e2d5e6; font-size: 11px; }
+.source { display: grid; flex: none; place-items: center; width: var(--source-size); height: var(--source-size); color: #262238; border-radius: 3px; }
+.source[data-source="telegram"] { background: #a6def6; }
+.source[data-source="teams"] { background: #cabbf7; }
+.source[data-source="mail"] { background: #f0c699; }
+.messageBody { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px; padding-top: 3px; }
+.messageContent { min-width: 0; }
+.text { white-space: pre-wrap; }
+.mailSubject { display: block; max-width: 100%; border-radius: 3px; text-align: start; text-decoration: underline; text-underline-offset: 2px; }
+.mailSubject bdi { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.summary { color: #e2d5e6; white-space: pre-wrap; }
+.empty { padding: 6px 8px; color: #e2d5e6; }

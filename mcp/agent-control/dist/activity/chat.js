@@ -1,3 +1,9 @@
+import { cliQueueState, queueCliMessage, resolveCliContinuity } from "../adapters/attached-cli-bridge.js";
+import { readCodexSession } from "../adapters/codex-session.js";
+import { defaultCodexControlSocket } from "../adapters/codex-socket.js";
+import { boundAccount, verifyCodexAccount } from "../adapters/codex-account.js";
+import { requireCodexExecutable } from "../core/executables.js";
+import { selectCodexAccount } from "../usage/codex-cli-profiles.js";
 import { realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { sameNativePath } from "../core/paths.js";
@@ -8,7 +14,7 @@ import { ControllerError } from "../core/errors.js";
 import { discoverHarnessRuntime } from "../core/harnesses.js";
 import { readPiModels } from "../core/pi-inventory.js";
 import { chamberModels, chamberSession, sendChamberChat } from "./chamber-chat.js";
-import { codexChatOptions, sendCodexChat } from "./codex-chat.js";
+import { codexChatOptions, originalPermissions, sendCodexChat } from "./codex-chat.js";
 import { PiChat } from "./pi-chat.js";
 import { defaultAgentName } from "../agent-names.js";
 import { managed, projectKey } from "./monitor.js";
@@ -17,6 +23,7 @@ const targetSchema = z.union([
     z.object({ id: key }).strict(),
     z.object({ agentId: key }).strict(),
     z.object({
+        codexAccount: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).optional(),
         harness: z.enum(["pi", "codex-cli", "openchamber"]), directory: z.string().min(1).max(4096),
         title: z.string().trim().max(100).optional(), sandbox: z.enum(["read_only", "workspace"]).optional(),
         location: z.object({ companyId: z.string().uuid(), departmentId: z.string().uuid() }).strict().optional()
@@ -165,7 +172,37 @@ export class ChatService {
         if (agent && agent.role !== "observer" && agent.role !== "orchestrator" && agent.backend !== "codex-session") {
             return this.worker(agent, item);
         }
+        if (agent?.backend === "codex-session" && boundAccount(agent.backend_handle)) {
+            if (!agent.backend_handle?.cli_continuity || agent.backend_handle.cancel_requested)
+                return unavailable("Reattach to the original Codex CLI session.");
+            return { options: { models: [], note: "Uses this session’s original Codex account and model." }, deliver: async (input) => {
+                    await this.controller.sendMessage(agent.agent_id, input.text);
+                    return { id: item.id, agentId: agent.agent_id, queued: true };
+                } };
+        }
         if (item.id.startsWith("codex:")) {
+            const owner = item.codexOwner;
+            if (owner?.accountId && !agent && !item.parentId && item.source === "codex-cli" &&
+                !statSync(defaultCodexControlSocket(owner.home), { throwIfNoEntry: false }) &&
+                ["failed", "completed", "stopped"].includes(item.state)) {
+                const session = readCodexSession(owner.threadId, owner.home);
+                const queue = cliQueueState(owner.threadId);
+                if (!session?.owner || session.path !== owner.rolloutPath || session.cwd !== item.directory ||
+                    session.status !== item.state || !originalPermissions(session) || queue.pending || queue.uncertain) {
+                    return unavailable("Continue in the original Codex CLI session.");
+                }
+                try {
+                    const account = await verifyCodexAccount(owner.accountId, { home: owner.home, owner: session.owner });
+                    const continuity = resolveCliContinuity(owner.threadId, undefined, null, account);
+                    return { options: { models: [], note: "Uses this session’s original Codex account and model." }, deliver: async (input) => {
+                            queueCliMessage(continuity, input.text);
+                            return { id: item.id, queued: true };
+                        } };
+                }
+                catch {
+                    return unavailable("Check the original Codex CLI account and session.");
+                }
+            }
             return { options: await codexChatOptions(item), deliver: async (input) => {
                     await sendCodexChat(item, input);
                     return { id: item.id };
@@ -222,7 +259,8 @@ export class ChatService {
         }
         let options = { models: [], note: "Uses the agent’s saved configuration." };
         if (agent.backend === "codex-cli" && agent.role === "chat" && !data.snapshot_hash && !data.profile) {
-            const available = await readCodexChatCatalog(projectDir(agent.repo_dir));
+            const account = boundAccount(data);
+            const available = await readCodexChatCatalog(projectDir(agent.repo_dir), account && requireCodexExecutable(), account?.home);
             const models = choices(available.models).filter(m => m.provider === data.model_provider);
             const current = data.model_provider + "/" + agent.model;
             if (models.some(m => m.id === current)) {
@@ -242,12 +280,16 @@ export class ChatService {
         }
     }
     async create(target) {
-        const { harness, location } = target;
+        const { harness, location, codexAccount } = target;
+        if (codexAccount && harness !== "codex-cli")
+            throw invalid("The account selector requires Codex CLI.");
         const directory = projectDir(target.directory);
         let options;
         if (harness === "codex-cli") {
-            const available = await readCodexChatCatalog(directory);
-            options = catalog(choices(available.models), available.provider + "/" + available.model, available.effort);
+            const account = codexAccount ? await selectCodexAccount(codexAccount) : undefined;
+            const available = await readCodexChatCatalog(directory, account && requireCodexExecutable(), account?.home);
+            const models = choices(available.models).filter(model => !account || model.provider === "openai");
+            options = catalog(models, available.provider + "/" + available.model, available.effort);
         }
         else if (harness === "pi") {
             if (process.platform === "win32")
@@ -269,7 +311,7 @@ export class ChatService {
                     result = { id: "openchamber:" + sessionId, queued: true };
                 }
                 else {
-                    const agent = await this.controller.startChat({ title, directory, text: input.text,
+                    const agent = await this.controller.startChat({ title, directory, codexAccount, text: input.text,
                         backend: harness === "pi" ? "pi-rpc" : "codex-cli", sandbox: target.sandbox ?? "read_only",
                         ...selected(options.models, input) });
                     result = { id: "control:" + agent.agent_id, agentId: agent.agent_id, queued: true };

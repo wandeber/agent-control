@@ -843,7 +843,8 @@ export class CodexAppServerClient {
         await new Promise((resolve, reject) => {
             const detached = process.platform !== "win32" && typeof command === "object" && command.detached;
             const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached,
-                cwd: typeof command === "object" ? command.cwd : undefined });
+                cwd: typeof command === "object" ? command.cwd : undefined,
+                env: typeof command === "object" && command.env ? { ...process.env, ...command.env } : undefined });
             const exit = new Promise(done => { child.once("close", () => { this.ownedProcesses.delete(child); done(); }); });
             this.ownedProcesses.set(child, exit);
             const timeout = setTimeout(() => {

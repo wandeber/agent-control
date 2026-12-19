@@ -1,10 +1,13 @@
+import { realpathSync } from "node:fs";
+import { boundAccount } from "../adapters/codex-account.js";
+import { codexNamespace, serviceCodexHome } from "../usage/codex-cli-profiles.js";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { agentConversationThreadId, supervisorState } from "../core/agent-conversation-identity.js";
-import { agentRuntimePath } from "../core/paths.js";
+import { agentRuntimePath, sameNativePath } from "../core/paths.js";
 import { activeCodexVoiceThreads } from "../adapters/codex-voice-presence.js";
 import { NativeInbox } from "../core/native-inbox.js";
-import { codexActiveGoalItems, codexActivity } from "./codex.js";
+import { codexActiveGoalItems, codexActivity, codexActivityHomes } from "./codex.js";
 import { label, recentSignal, record } from "./local.js";
 import { openChamberActivity, openCodeQuestionAgents } from "./openchamber.js";
 import { piActivity, piMessages } from "./pi.js";
@@ -31,7 +34,18 @@ export function managed(agent, now, openChamberId) {
     const native = source === "openchamber" ? agent.backend_handle?.sessionId
         : source === "pi" ? supervisor?.session_id
             : source === "codex-cli" ? supervisor?.thread_id : agentConversationThreadId(agent);
-    const identity = typeof native === "string" && native ? `${source === "codex-cli" ? "codex" : source}:${native}` : openChamberId;
+    const account = boundAccount(agent.backend_handle);
+    let namespace = "";
+    if (account) {
+        let primary = serviceCodexHome();
+        try {
+            primary = realpathSync(primary);
+        }
+        catch { /* Missing primary home. */ }
+        if (!sameNativePath(account.home, primary))
+            namespace = codexNamespace(account.home);
+    }
+    const identity = typeof native === "string" && native ? `${source === "codex-cli" ? "codex" : source}:${namespace}${native}` : openChamberId;
     const updatedAt = supervisor ? Date.parse(String(supervisor.updated_at)) : Date.parse(agent.updated_at);
     let state = controllerState(String(supervisor?.status ?? agent.status), updatedAt, now);
     if (state === "waiting" && (agent.role === "observer" || agent.role === "orchestrator"))
@@ -112,7 +126,10 @@ function mergeManaged(store, agents, items, voice, openCodeQuestions, now, since
             if (agent.role === "orchestrator" || agent.backend === "codex-session")
                 candidate.name = previous.name;
             candidate.parentId = previous.parentId;
+            candidate.codexProfile = previous.codexProfile;
+            candidate.codexOwner = previous.codexOwner;
             candidate.goalActive = previous.goalActive;
+            candidate.tasks = previous.tasks;
             candidate.questionPending = previous.questionPending;
             candidate.nativeQuestions = previous.nativeQuestions;
             candidate.messages ??= previous.messages;
@@ -139,7 +156,7 @@ function mergeManaged(store, agents, items, voice, openCodeQuestions, now, since
             item.goalActive = true;
     }
     for (const item of items.values()) {
-        if ((item.source === "codex" || item.source === "codex-cli") && item.id.startsWith("codex:") && voice.has(item.id.slice("codex:".length))) {
+        if (!item.codexOwner && (item.source === "codex" || item.source === "codex-cli") && item.id.startsWith("codex:") && voice.has(item.id.slice("codex:".length))) {
             item.voiceActive = true;
         }
         if (item.runId && officeRuns.has(item.runId))
@@ -201,6 +218,7 @@ export class ActivityMonitor {
     observed = new Map();
     inFlight = new Map();
     recentSnapshot;
+    availableCodexHomes = new Set();
     nativeInbox;
     constructor(store) {
         this.store = store;
@@ -219,7 +237,10 @@ export class ActivityMonitor {
         return task;
     }
     find(id) {
-        return this.observed.get(false)?.get(id) ?? this.observed.get(true)?.get(id);
+        const item = this.observed.get(false)?.get(id) ?? this.observed.get(true)?.get(id);
+        if (item?.codexOwner && !this.availableCodexHomes.has(item.codexOwner.home))
+            return;
+        return item;
     }
     recentNames() {
         return Array.from(this.observed.get(false)?.values() ?? [], item => item.name);
@@ -265,14 +286,31 @@ export class ActivityMonitor {
             })]);
         const chamber = openChamberActivity(now, since).catch(() => null);
         const openCodeQuestions = openCodeQuestionAgents(agents);
-        try {
-            const codex = codexActivity(now, since, attached);
-            for (const item of codex.items)
-                items.set(item.id, item);
-            deliveries.push(...codex.deliveries);
-            sources.codex = sources["codex-cli"] = "local";
+        const availableCodexHomes = new Set();
+        const codexGoals = [];
+        for (const scope of await codexActivityHomes()) {
+            try {
+                const registered = scope.namespace ? new Set(agents.flatMap(agent => {
+                    const handle = agent.backend_handle;
+                    return boundAccount(handle)?.home === scope.home && typeof handle?.thread_id === "string" ? [handle.thread_id] : [];
+                })) : attached;
+                const codex = codexActivity(now, since, registered, scope);
+                for (const item of codex.items)
+                    items.set(item.id, item);
+                deliveries.push(...codex.deliveries);
+                sources["codex-cli"] = "local";
+                if (scope.namespace)
+                    availableCodexHomes.add(scope.home);
+                if (!scope.namespace)
+                    sources.codex = "local";
+            }
+            catch { /* Skip a missing, invalid or temporarily locked home. */ }
+            if (!scope.namespace || availableCodexHomes.has(scope.home)) {
+                for (const id of codexActiveGoalItems(scope))
+                    codexGoals.push(id);
+            }
         }
-        catch { /* Each source can be absent or temporarily locked. */ }
+        this.availableCodexHomes = availableCodexHomes;
         try {
             for (const item of piActivity(now, since))
                 items.set(item.id, item);
@@ -306,14 +344,14 @@ export class ActivityMonitor {
             if (item)
                 item.questionPending = true;
         }
-        for (const id of codexActiveGoalItems()) {
+        for (const id of codexGoals) {
             const item = items.get(id);
             if (item)
                 item.goalActive = true;
         }
         const snapshot = { items: [], observedAt: now, sources };
         const projects = activityProjects(items.values());
-        for (const { messages, directory, deliveries: controllerDeliveries, nativeQuestions, ...item } of items.values()) {
+        for (const { messages, directory, deliveries: controllerDeliveries, nativeQuestions, codexOwner, ...item } of items.values()) {
             if (controllerDeliveries)
                 deliveries.push(...controllerDeliveries);
             if (item.parentId === item.id || !items.has(item.parentId ?? ""))

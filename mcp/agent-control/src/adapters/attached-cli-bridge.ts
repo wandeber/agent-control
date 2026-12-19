@@ -2,7 +2,8 @@ import Database from "../storage/database.js";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { cliEnvironment, serviceCodexHome } from "../usage/codex-cli-profiles.js";
+import { verifyCodexAccount, type CodexAccountBinding } from "./codex-account.js";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
@@ -11,10 +12,9 @@ import { ControllerError } from "../core/errors.js";
 import { readCodexSession, isCliSession } from "./codex-session.js";
 import { hasRolloutWriter, discoverCliWriter, type CliWriter } from "./cli-writer.js";
 
-export interface CliContinuity { thread_id: string; cwd: string; model: string; profile?: string; fingerprint: string; executable: string; effort?: string; approval_policy?: string; sandbox_policy?: Record<string, unknown> }
+export interface CliContinuity { codex_account?: CodexAccountBinding; quota_turn?: string; thread_id: string; cwd: string; model: string; profile?: string; fingerprint: string; executable: string; effort?: string; approval_policy?: string; sandbox_policy?: Record<string, unknown> }
 export interface DispatchFence { database: string; agent_id: string; run_id: string; }
 interface QueuedMessage { id: string; continuity: CliContinuity; prompt: string; state: "pending" | "dispatched" | "completed" | "failed" | "uncertain" | "cancelled"; error?: string; baseline?: number; writer?: { pid: number; started: string }; dispatch_fence?: DispatchFence }
-const home = () => process.env.CODEX_HOME ?? join(homedir(), ".codex");
 const bridgeDir = (id: string) => join(defaultControlHome(), "attached-cli", id);
 function takeLock(path: string): Database.Database | null {
   const database = new Database(path);
@@ -31,8 +31,8 @@ function mutateQueue<T>(dir: string, action: () => T): T {
   if (!lock) throw new ControllerError("A CLI dispatch is crossing its acceptance boundary; retry interruption after its next event.", "backend_unavailable");
   try { return action(); } finally { releaseLock(lock); }
 }
-function config(profile?: string) {
-  const basePath = join(home(), "config.toml"), profilePath = profile ? join(home(), `${profile}.config.toml`) : null;
+function config(profile?: string, home = serviceCodexHome()) {
+  const basePath = join(home, "config.toml"), profilePath = profile ? join(home, `${profile}.config.toml`) : null;
   const baseText = existsSync(basePath) ? readFileSync(basePath, "utf8") : "";
   const profileText = profilePath && existsSync(profilePath) ? readFileSync(profilePath, "utf8") : "";
   const base = parse(baseText), inline = profile ? (base.profiles as Record<string, Record<string, unknown>> | undefined)?.[profile] : undefined;
@@ -40,10 +40,10 @@ function config(profile?: string) {
   return { values: { ...base, ...inline, ...parse(profileText) }, fingerprint: createHash("sha256").update(baseText + "\0" + profileText).digest("hex") };
 }
 
-export function resolveCliContinuity(threadId: string, requestedProfile?: string, writer?: CliWriter | null): CliContinuity {
+export function resolveCliContinuity(threadId: string, requestedProfile?: string, writer?: CliWriter | null, account?: CodexAccountBinding): CliContinuity {
   if (process.platform === "win32") throw new Error("Use the owning app-server endpoint for Windows CLI control.");
-  const session = readCodexSession(threadId);
-  if (!isCliSession(session)) throw new ControllerError("This session is not a verified CLI session. Use Codex Desktop messaging or connect its owning app-server.", "unsupported_operation");
+  const session = readCodexSession(threadId, account?.home);
+  if (!isCliSession(session, account)) throw new ControllerError("This session is not a verified CLI session. Use Codex Desktop messaging or connect its owning app-server.", "unsupported_operation");
   if (!session?.cwd || !session.model || !session.modelProvider) throw new Error("Persistent model, provider and directory are required to continue the existing CLI identity.");
   if (!writer && hasRolloutWriter(session.path)) throw new ControllerError("The current rollout writer is not an exclusive CLI process. Connect its owning app-server.", "unsupported_operation");
   if (requestedProfile && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(requestedProfile)) throw new Error("Invalid Codex profile name.");
@@ -54,15 +54,15 @@ export function resolveCliContinuity(threadId: string, requestedProfile?: string
     for (const file of readdirSync(dir).filter(f => f.endsWith(".json"))) {
       const queued = JSON.parse(readFileSync(join(dir, file), "utf8")) as QueuedMessage;
       if (queued.state === "dispatched" && queued.writer?.pid === writer.pid && queued.writer.started === writer.started
-        && queued.continuity.model === session.model && queued.continuity.profile === profile && config(profile).fingerprint === queued.continuity.fingerprint) return queued.continuity;
+        && queued.continuity.model === session.model && queued.continuity.profile === profile && queued.continuity.codex_account?.home === account?.home && config(profile, account?.home).fingerprint === queued.continuity.fingerprint) return queued.continuity;
     }
   }
   if (writer?.unsupportedOverrides) throw new Error("The CLI has additional configuration overrides not present in persisted session metadata; its original configuration must be recovered before continuation.");
-  const resolved = config(profile);
+  const resolved = config(profile, account?.home);
   const provider = resolved.values.model_provider ?? "openai";
   if (session.modelProvider && provider !== session.modelProvider) throw new Error("Configure or supply the original provider profile before continuing this CLI session.");
   if (profile && resolved.values.model !== session.model) throw new Error("The profile's model differs from the existing session.");
-  return { thread_id: threadId, cwd: session.cwd, model: session.model, profile, fingerprint: resolved.fingerprint, effort: session.effort, approval_policy: session.approvalPolicy, sandbox_policy: session.sandboxPolicy,
+  return { ...(account ? { codex_account: account } : {}), thread_id: threadId, cwd: session.cwd, model: session.model, profile, fingerprint: resolved.fingerprint, effort: session.effort, approval_policy: session.approvalPolicy, sandbox_policy: session.sandboxPolicy,
     executable: writer?.executable ?? process.env.AGENT_CONTROL_CODEX_CLI_BIN ?? "codex" };
 }
 
@@ -71,8 +71,9 @@ function save(path: string, value: QueuedMessage) {
   writeFileSync(temp, JSON.stringify(value), { mode: 0o600 }); renameSync(temp, path);
 }
 export function queueCliMessage(continuity: CliContinuity, prompt: string, fence?: DispatchFence) {
-  if (!isCliSession(readCodexSession(continuity.thread_id))) throw new ControllerError("CLI continuation cannot control this session. Reattach through its owning app-server.", "unsupported_operation");
-  if (config(continuity.profile).fingerprint !== continuity.fingerprint) throw new ControllerError("Codex configuration changed since attachment; reattach after reviewing the same model/provider.", "unsupported_operation");
+  const current = readCodexSession(continuity.thread_id, continuity.codex_account?.home);
+  if (!isCliSession(current, continuity.codex_account) || (continuity.quota_turn && current?.quotaFailure?.turn !== continuity.quota_turn)) throw new ControllerError("CLI continuation cannot control this session. Reattach through its owning app-server.", "unsupported_operation");
+  if (config(continuity.profile, continuity.codex_account?.home).fingerprint !== continuity.fingerprint) throw new ControllerError("Codex configuration changed since attachment; reattach after reviewing the same model/provider.", "unsupported_operation");
   const dir = bridgeDir(continuity.thread_id); mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = `${Date.now()}-${process.hrtime.bigint().toString().padStart(24, "0")}-${randomUUID()}`;
   save(join(dir, `${id}.json`), { id, continuity, prompt, state: "pending", ...(fence ? { dispatch_fence: fence } : {}) });
@@ -125,10 +126,16 @@ function withDispatchFence<T>(entry: QueuedMessage, action: () => T): T | undefi
   const db = takeLock(fence.database);
   if (!db) throw new ControllerError("Controller cancellation is being reconciled; dispatch will retry.", "backend_unavailable");
   try {
-    const allowed = db.prepare(`select 1 from agents a join runs r on r.run_id = a.run_id
+    const allowed = db.prepare(`select json_extract(a.backend_handle_json, '$.manual_stop_at') as paused from agents a join runs r on r.run_id = a.run_id
       where a.agent_id = ? and a.run_id = ? and a.unregistered_at is null
       and a.status not in ('stopping', 'stopped') and r.status not in ('stopping', 'stopped')`).get(fence.agent_id, fence.run_id);
-    return allowed ? action() : undefined;
+    if (!allowed) return;
+    if (entry.continuity.quota_turn) {
+      const session = readCodexSession(entry.continuity.thread_id, entry.continuity.codex_account?.home);
+      const paused = (allowed as { paused: number | null }).paused;
+      if (!session?.turnStartedAt || (paused && paused >= session.turnStartedAt)) return;
+    }
+    return action();
   } finally { releaseLock(db); }
 }
 export async function superviseAttachedCli(threadId: string) {
@@ -143,12 +150,14 @@ export async function superviseAttachedCli(threadId: string) {
       const files = readdirSync(dir).filter(f => f.endsWith(".json")).sort();
       const entry = files.map(file => ({ path: join(dir, file), value: JSON.parse(readFileSync(join(dir, file), "utf8")) as QueuedMessage })).find(e => ["pending", "dispatched"].includes(e.value.state));
       if (!entry) break;
-      const { path, value } = entry, session = readCodexSession(threadId);
+      const { path, value } = entry;
+      const account = value.continuity.codex_account;
       if (value.state === "dispatched") {
         // A crash after the dispatch fence has uncertain acceptance. Never resend it.
         value.state = "uncertain"; value.error = "The previous supervisor stopped after dispatch; inspect the exact session before retrying."; save(path, value); break;
       }
-      if (session && (!isCliSession(session) || !discoverCliWriter(session.path) && hasRolloutWriter(session.path))) {
+      const session = readCodexSession(threadId, account?.home);
+      if (session && (!isCliSession(session, account) || !discoverCliWriter(session.path) && hasRolloutWriter(session.path))) {
         try { mutateQueue(dir, () => {
           const current = JSON.parse(readFileSync(path, "utf8")) as QueuedMessage;
           if (current.state !== "pending") return;
@@ -162,7 +171,20 @@ export async function superviseAttachedCli(threadId: string) {
         continue;
       }
       if (!session || !["completed", "stopped", "failed"].includes(session.status) || hasRolloutWriter(session.path)) { await pause(); continue; }
-      if (config(value.continuity.profile).fingerprint !== value.continuity.fingerprint) { value.state = "failed"; value.error = "Codex configuration changed before continuation."; save(path, value); continue; }
+      if (account) {
+        const verified = await verifyCodexAccount(account.id, account).catch(() => undefined);
+        const latest = readCodexSession(threadId, account.home);
+        if (!verified || !isCliSession(latest, verified) || latest?.cwd !== value.continuity.cwd || latest.model !== value.continuity.model ||
+            latest.path !== session.path || latest.lastIndex !== session.lastIndex || hasRolloutWriter(latest.path) ||
+            (value.continuity.quota_turn && latest.quotaFailure?.turn !== value.continuity.quota_turn)) {
+          mutateQueue(dir, () => {
+            if ((JSON.parse(readFileSync(path, "utf8")) as QueuedMessage).state !== "pending") return;
+            value.state = "failed"; value.prompt = ""; value.error = "The original Codex account or turn changed."; save(path, value);
+          });
+          continue;
+        }
+      }
+      if (config(value.continuity.profile, account?.home).fingerprint !== value.continuity.fingerprint) { value.state = "failed"; value.error = "Codex configuration changed before continuation."; save(path, value); continue; }
       const args = ["exec", "--json", "--skip-git-repo-check"];
       if (value.continuity.profile) args.push("--profile", value.continuity.profile);
       if (value.continuity.effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(value.continuity.effort)}`);
@@ -180,7 +202,7 @@ export async function superviseAttachedCli(threadId: string) {
         const accepted = withDispatchFence(value, () => {
           value.state = "dispatched"; value.baseline = session.lastIndex; save(path, value);
           return new Promise<void>(resolve => {
-        const child = spawn(value.continuity.executable, args, { cwd: value.continuity.cwd, stdio: ["pipe", "pipe", "pipe"] });
+        const child = spawn(value.continuity.executable, args, { cwd: value.continuity.cwd, env: { ...process.env, ...cliEnvironment(account?.home) }, stdio: ["pipe", "pipe", "pipe"] });
         if (child.pid) { value.writer = { pid: child.pid, started: birth(child.pid) }; save(path, value); }
         child.stdin.on("error", () => {}); child.stdin.end(value.prompt);
         let buffer = "", wrongIdentity = false;
@@ -195,7 +217,7 @@ export async function superviseAttachedCli(threadId: string) {
         let finished = false;
         const finish = (ok: boolean) => {
           if (finished) return; finished = true;
-          const observed = readCodexSession(threadId);
+          const observed = readCodexSession(threadId, account?.home);
           const completed = ok && !wrongIdentity && observed?.status === "completed" && observed.lastIndex > (value.baseline ?? -1);
           value.state = completed ? "completed" : observed?.status === "stopped" ? "cancelled" : "failed";
           if (value.state === "failed") value.error = "The exact-session CLI continuation did not produce successful completion evidence.";

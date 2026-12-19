@@ -1,3 +1,4 @@
+import { boundAccount } from "../adapters/codex-account.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readNativeTimeline } from "../adapters/codex-timeline.js";
@@ -144,7 +145,7 @@ export function projectAgentTimeline(store, agents, window, generatedAt) {
     const rows = agents.map((agent) => {
         const control = controlBoundaries(history.filter(row => row.agent_id === agent.agent_id));
         const thread = nativeThread(agent), baseline = agent.backend_handle?.usage_baseline;
-        const native = thread ? readNativeTimeline(thread, baseline?.rollout_path) : null;
+        const native = thread ? readNativeTimeline(thread, baseline?.rollout_path, boundAccount(agent.backend_handle)?.home) : null;
         const useNative = !!native?.boundaries.some(boundary => boundary.kind === "start" && boundary.at <= until);
         const boundaries = useNative ? native.boundaries : control;
         const activity = activityIntervals(boundaries, until);

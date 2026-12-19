@@ -6,7 +6,7 @@ import {
   Mail, MessageCircleQuestion, MessagesSquare, MoreHorizontal, Plus, Search, SendHorizontal, SquarePen, UserRound, UsersRound, X
 } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { conversationKey, isCurrent, sourceNames, stateNames, type ActivityItem } from "@/lib/activity";
+import { activitySourceLabel, conversationKey, isCurrent, sourceNames, stateNames, type ActivityItem } from "@/lib/activity";
 import { office, type Channel, type Company, type OfficePost, type ThreadSummary } from "@/lib/office";
 import { ActivityConversation } from "./activity-shell";
 import { AgentCharacter, useAgentAppearances } from "./agent-character";
@@ -355,7 +355,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
     const sessions = new Map(items.map(item => [conversationKey(item), item]));
     if (current) sessions.set(conversationKey(current), current);
     return [...sessions.values()].filter(item => {
-      const description = [activityName(item), item.model, item.project, sourceNames[item.source], stateNames[item.state]].join(" ").toLocaleLowerCase();
+      const description = [activityName(item), item.model, item.project, activitySourceLabel(item), stateNames[item.state]].join(" ").toLocaleLowerCase();
       return keyword.split(/\s+/).every(word => description.includes(word));
     }).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   }, [items, current, keyword]);
@@ -383,7 +383,8 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
   function sessionRow(item: ActivityItem) {
     const id = conversationKey(item);
     const name = activityName(item);
-    const context = item.model || sourceNames[item.source];
+    const source = activitySourceLabel(item);
+    const context = item.model ? [item.model, item.codexProfile].filter(Boolean).join(" · ") : source;
     return <button type="button" className={`${styles.channelLink} ${styles.sessionLink}`} key={id}
       aria-current={id === selectedId ? "true" : undefined} onClick={() => {
         selectItem(item);
@@ -393,7 +394,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
       <Avatar name={name} identity={item.definitionId ?? id} />
       <span className={styles.channelLinkText}>
         <span>{name}</span>
-        <small title={[item.model, sourceNames[item.source], stateNames[item.state], item.project].filter(Boolean).join(" · ")}>{context} · {stateNames[item.state]}</small>
+        <small title={[item.model, source, stateNames[item.state], item.project].filter(Boolean).join(" · ")}>{context} · {stateNames[item.state]}</small>
       </span>
       {item.questionPending ? <MessageCircleQuestion aria-label="Pending question" size={16}/> : isCurrent(item.state) && <span className={styles.sessionSignal} data-state={item.state} aria-hidden="true" />}
     </button>;
@@ -464,7 +465,7 @@ export function OfficeConversations({ workspace, companyChannels, initialChannel
           : <span className={styles.channelMark}><Icon size={22} aria-hidden="true" /></span>}
         <div className={styles.channelTitle}>
           <h2 id={titleId} ref={title} tabIndex={-1}>{current ? activityName(current) : channelTitle ?? "Conversations"}</h2>
-          {current ? <p>{[current.model, sourceNames[current.source], stateNames[current.state], current.project].filter(Boolean).join(" · ")}</p>
+          {current ? <p>{[current.model, activitySourceLabel(current), stateNames[current.state], current.project].filter(Boolean).join(" · ")}</p>
             : activeChannel && companyChannels && <p>{channelDescription(companyChannels, activeChannel)}</p>}
         </div>
         {current && onUsage && <button type="button" className={styles.close} aria-label="Thread usage"

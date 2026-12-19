@@ -1,0 +1,34 @@
+.audioButton svg { flex: none; }
+.audioButton {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  min-height: 28px;
+  max-width: 100%;
+  margin-block: 4px 2px;
+  padding: 3px 7px;
+  border: 1px solid #ffffff44;
+  border-radius: 5px;
+  background: #ffffff10;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.audioButton:is(:hover, :focus-visible) { background: #ffffff28; }
+.audioButton:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.audioButton small { white-space: nowrap; }
+.dialog:global(.office-dialog) { width: min(390px, calc(100vw - 24px)); }
+.panel { display: grid; justify-items: start; gap: 10px; padding: 13px 16px 16px; }
+.panel audio { width: 100%; min-width: 0; }
+.transcript {
+  width: 100%;
+  max-height: min(32dvh, 12rem);
+  overflow: auto;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}

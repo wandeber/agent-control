@@ -1,0 +1,85 @@
+import type { ActivityItem } from "@/lib/activity";
+import type { QuotaMeter, QuotaWindow } from "../../../mcp/agent-control/src/usage/types";
+
+export const quotaRotationMs = 120_000;
+
+export function remainingPercent(window: QuotaWindow) {
+  if (window.percent === undefined || !Number.isFinite(window.percent) || !window.percentKind) return;
+  const percentage = window.percentKind === "remaining" ? window.percent : 100 - window.percent;
+  return Math.max(0, Math.min(100, percentage));
+}
+
+type QuotaFigure = { kind: "unlimited" } | { kind: "percent"; remaining: number } |
+  { kind: "count"; amount: number; total?: number; unit: string; status: "left" | "used" | "limit" };
+
+function reportedCount(value?: number) {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function quotaFigure(window: QuotaWindow): QuotaFigure | undefined {
+  if (window.unlimited) return { kind: "unlimited" };
+  const percent = remainingPercent(window);
+  if (percent !== undefined) return { kind: "percent", remaining: percent };
+  const remaining = reportedCount(window.remaining);
+  const used = reportedCount(window.used);
+  const limit = reportedCount(window.limit);
+  if (remaining !== undefined) return { kind: "count", amount: remaining, total: limit, unit: window.unit, status: "left" };
+  if (used !== undefined) return { kind: "count", amount: used, total: limit, unit: window.unit, status: "used" };
+  if (limit !== undefined) return { kind: "count", amount: limit, unit: window.unit, status: "limit" };
+}
+
+function windowMinutes(label: string) {
+  const period = label.split(" · ").at(-1)?.toLowerCase().trim();
+  if (period === "session") return 0;
+  if (period === "daily") return 24 * 60;
+  if (period === "weekly") return 7 * 24 * 60;
+  if (period === "monthly") return 30 * 24 * 60;
+  const duration = /^(\d+)-(minute|hour|day)(?: rolling)?$/.exec(period ?? "");
+  if (duration) return Number(duration[1]) * (duration[2] === "day" ? 1440 : duration[2] === "hour" ? 60 : 1);
+  return Infinity;
+}
+
+/** Present reported figures in order of their next reset or known window length. */
+export function billboardLimits(windows: readonly QuotaWindow[], now = Date.now()) {
+  return windows.flatMap(window => {
+    const figure = quotaFigure(window);
+    if (!figure) return [];
+    const reset = Date.parse(window.resetsAt ?? "");
+    const duration = windowMinutes(window.label);
+    const priority = reset >= now ? reset - now : duration * 60_000;
+    return [{ label: window.label, resetsAt: window.resetsAt, figure, priority }];
+  }).sort((a, b) => Number(a.figure.kind === "unlimited") - Number(b.figure.kind === "unlimited") || a.priority - b.priority);
+}
+
+export function quotaHarness(meter: QuotaMeter) {
+  if (meter.harness) return meter.harness;
+  if (meter.id === "codex-account") return "codex";
+  return meter.source.startsWith("OpenCode GET") ? "opencode" : "openchamber";
+}
+
+export function quotaHarnesses(meter: QuotaMeter) {
+  return meter.sources?.length
+    ? [...new Set(meter.sources.map(source => source.harness))]
+    : [quotaHarness(meter)];
+}
+
+export function isNativeCodexQuota(meter: QuotaMeter) {
+  return quotaHarnesses(meter).some(harness => harness === "codex" || harness === "codex-cli");
+}
+
+export function quotaForSession(accounts: readonly QuotaMeter[], session: Pick<ActivityItem, "source" | "provider">) {
+  if (session.source === "codex") {
+    const matches = accounts.filter(account => quotaHarnesses(account).includes("codex"));
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  if (session.source === "codex-cli") {
+    const matches = accounts.filter(account => quotaHarnesses(account).includes("codex-cli"));
+    // CLI activity currently identifies the client only.
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  if (session.source !== "openchamber" || !session.provider) return;
+  const provider = session.provider === "codex" ? "openai" : session.provider;
+  const matches = accounts.filter(account => quotaHarnesses(account).includes("openchamber") && account.provider === provider);
+  // The provider alone cannot identify the account when several are saved.
+  return matches.length === 1 ? matches[0] : matches.find(account => quotaHarness(account) === "openchamber" && account.activeAccount);
+}

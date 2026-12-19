@@ -1,20 +1,27 @@
 import { createHash } from "node:crypto";
 import { defaultAgentName } from "../agent-names.js";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { belongsToThread, isCliSession } from "../adapters/codex-session.js";
-import { isWait } from "../adapters/codex-timeline.js";
+import { hasConfirmedCodexWriter } from "../adapters/cli-writer.js";
+import { sameNativePath } from "../core/paths.js";
+import { containsPath } from "../core/portable-resources.js";
 import type Database from "../storage/database.js";
+import { codexNamespace, codexCliProfiles, readCodexQuotaConfiguration } from "../usage/codex-cli-profiles.js";
 import { isPublic, jsonRecord, label, localDb, publicMessage, recentSignal, record, sessionTail, type Observation } from "./local.js";
 import { activityTool, mergeActivityTools } from "./tool-messages.js";
+import { codexTasks } from "./codex-tasks.js";
 import { codexDeliveries } from "./codex-deliveries.js";
+import { rolloutTurn, type RolloutRow, type RolloutTurn } from "./codex-turn-evidence.js";
 import { DELIVERY_WINDOW_MS, type ActivityDelivery, type ActivityState, type NativeQuestion } from "./types.js";
 
 interface Thread {
   id: string;
   source: string;
   originator?: string;
+  thread_source?: string;
   name?: string;
   agent_path?: string;
   agent_nickname?: string;
@@ -36,17 +43,48 @@ function codexHome() {
   return process.env.CODEX_HOME ?? join(homedir(), ".codex");
 }
 
-export function codexActiveGoalItems() {
-  const home = codexHome();
+interface CodexActivityHome {
+  accountId?: string;
+  home: string;
+  namespace?: string;
+  label?: string;
+}
+
+export async function codexActivityHomes(): Promise<CodexActivityHome[]> {
+  const serviceHome = codexHome();
+  const [canonical, configuration] = await Promise.all([
+    realpath(serviceHome).catch(() => serviceHome),
+    readCodexQuotaConfiguration()
+  ]);
+  const profiles = await codexCliProfiles(configuration.profiles);
+  const primary = profiles.find(profile => sameNativePath(profile.home, canonical));
+  return [{ home: serviceHome, accountId: primary?.id, label: primary?.configured ? primary.label ?? primary.id : undefined }, ...profiles.flatMap(profile => {
+    // The desktop launcher preserves an inherited CLI home alongside the registry.
+    const inheritedCli = profile.id === "environment" && !!process.env.AGENT_CONTROL_DESKTOP_CLI_HOME;
+    if ((!profile.configured && !inheritedCli) || sameNativePath(profile.home, canonical)) return [];
+    return [{ home: profile.home, accountId: profile.id, namespace: codexNamespace(profile.home), label: profile.label ?? (inheritedCli ? "CLI environment" : profile.id) }];
+  })];
+}
+
+function activityIndex({ home, namespace }: CodexActivityHome, file: string) {
+  const path = join(home, file);
+  if (!namespace) return path;
+  const canonical = realpathSync(path);
+  if (!containsPath(home, canonical) || !statSync(canonical).isFile()) throw new Error("Invalid Codex index.");
+  return canonical;
+}
+
+export function codexActiveGoalItems(scope: CodexActivityHome = { home: codexHome() }) {
+  const { home, namespace = "" } = scope;
   let db: Database.Database | undefined;
   try {
     // Older Codex versions stored Goals in the main index. Once the dedicated
     // database exists, consulting the old copy could revive a paused Goal.
     const file = newest(home, "goals") ?? newest(home, "state");
     if (!file) return [];
-    db = localDb(join(home, file));
+    db = localDb(activityIndex(scope, file));
     const rows = db.prepare("select thread_id from thread_goals where status='active'").all() as { thread_id: string }[];
-    return rows.map(({ thread_id }) => `codex:${thread_id}`);
+    return rows.map(({ thread_id }) => `codex:${namespace}${thread_id}`);
   } catch {
     return []; // No Goal metadata in older builds or during a database rotation.
   } finally { db?.close(); }
@@ -182,8 +220,7 @@ export interface CodexQuestionRef {
 }
 
 interface PendingInput { callId: string; question: NativeQuestion; ref?: CodexQuestionRef }
-interface Turn { status: string; turn_id?: string; started_at: number; completed_at: number; rollout_ordinal: number }
-type RolloutRow = { type: string; payload?: Record<string, unknown> };
+interface Turn { status: string; turn_id?: string; started_at: number; completed_at: number; rollout_ordinal: number; rollout_end_byte_offset?: number }
 
 function questionInput(threadId: string, callId: string, index: number, kind: CodexQuestionRef["kind"], value: unknown, turnId?: string): PendingInput {
   // A signal-only entry carries no recordable identity. Do not recover private
@@ -219,41 +256,78 @@ function threadRollout(home: string, thread: Thread, bytes?: number): RolloutRow
   return sessionTail(join(home, "sessions"), thread.rollout_path, bytes).rows;
 }
 
-function tailState(home: string, thread: Thread, now: number, fallback: ActivityState, turn?: Turn): ActivityState | PendingInput[] {
+function readTurnTail(home: string, thread: Thread, now: number) {
   try {
-    const resolved = new Set<unknown>();
-    const rows = threadRollout(home, thread).reverse();
-    const boundary = rows.findIndex(row => row.type === "event_msg" && row.payload?.type === "task_started");
-    const start = rows[boundary]?.payload;
-    const turnId = typeof start?.turn_id === "string" ? start.turn_id : undefined;
-    if (turn?.turn_id && turnId && turn.turn_id !== turnId) return fallback;
-    for (const row of rows) {
-      const item = row.payload;
-      if (!item) continue;
-      if (row.type === "event_msg") {
-        if (item.type === "task_complete") return "completed";
-        if (item.type === "turn_aborted") return "stopped";
-        if (item.type === "task_started") return recentSignal(thread.updated_at * 1000, now);
-      }
-      if (row.type !== "response_item") continue;
-      if (item.type === "function_call_output" || item.type === "custom_tool_call_output") resolved.add(item.call_id);
-      if (item.type === "function_call" && isWait(item.name, item.namespace) && !resolved.has(item.call_id)) {
-        if (item.name !== "request_user_input") return "waiting";
-        if (!start) return [{ callId: "", question: {} }];
-        const calls = rows.slice(0, boundary).filter(row => row.type === "response_item" &&
-          row.payload?.type === "function_call" && row.payload.call_id === item.call_id);
-        return blockingInputs(thread.id, item, calls.length === 1 ? turnId : undefined);
+    let rows = threadRollout(home, thread);
+    const updatedAt = thread.updated_at * 1000;
+    let evidence = rolloutTurn(rows, thread.id, updatedAt, now);
+    // A media result may occupy the entire first window. Bound the fallback so
+    // a poll never reparses a whole conversation just to recover the start.
+    if (!evidence && rows.length && recentSignal(updatedAt, now) === "working") {
+      rows = threadRollout(home, thread, 4 * 1024 * 1024);
+      evidence = rolloutTurn(rows, thread.id, updatedAt, now);
+    }
+    return { rows, evidence, fileSize: rows.length ? statSync(thread.rollout_path).size : undefined };
+  } catch { /* A rotation can race an index read. */ }
+  return { rows: [] as RolloutRow[], evidence: undefined, fileSize: undefined };
+}
+
+function blockingTailInputs(rows: RolloutRow[], threadId: string, evidence?: RolloutTurn, projectedId?: string) {
+  const resolved = new Set<unknown>();
+  const start = evidence?.boundary ?? -1;
+  const turnId = evidence?.id ?? projectedId;
+  for (let index = rows.length - 1; index > start; index--) {
+    const { type, payload: item } = rows[index];
+    if (!item || type !== "response_item") continue;
+    const tagged = record(item.internal_chat_message_metadata_passthrough)?.turn_id;
+    if (turnId && tagged && tagged !== turnId) continue;
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") resolved.add(item.call_id);
+    if (item.type !== "function_call" || item.name !== "request_user_input" || resolved.has(item.call_id)) continue;
+    if (start < 0 && (!turnId || tagged !== turnId)) return [{ callId: "", question: {} }];
+    const unique = rows.slice(start + 1).filter(row => row.type === "response_item" &&
+      row.payload?.type === "function_call" && row.payload.call_id === item.call_id).length === 1;
+    return blockingInputs(threadId, item, unique ? turnId : undefined);
+  }
+  return [];
+}
+
+function asyncTailInputs(rows: RolloutRow[], threadId: string, turnId: string | undefined) {
+  if (!turnId) return [];
+  const replies = new Set<string>();
+  const seen = new Set<string>();
+  const pending: PendingInput[] = [];
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const { type, payload } = rows[index];
+    if (!payload || !isPublic(payload)) continue;
+    if (type === "response_item" && payload.type === "message" && payload.role === "user"
+      && record(payload.internal_chat_message_metadata_passthrough)?.turn_id === turnId && Array.isArray(payload.content)) {
+      for (const value of payload.content) {
+        const part = record(value);
+        if (typeof part?.text === "string" && isPublic(part)) {
+          for (const reply of questionReply(part.text)) replies.add(reply.questionItemId);
+        }
       }
     }
-  } catch { /* A rotation can race an index read. */ }
-  return fallback;
+    if (type !== "event_msg" || payload.thread_id !== threadId || payload.turn_id !== turnId || payload.type !== "item_completed") continue;
+    const item = record(payload.item);
+    if (item?.type !== "AgentMessage" || item.delivery !== "async" || typeof item.id !== "string"
+      || !Array.isArray(item.questions) || !isPublic(item) || seen.has(item.id)) continue;
+    seen.add(item.id);
+    // The rollout can establish that a card was displayed. Leave delivery
+    // bookkeeping to the indexed input, whose reply identity can be verified.
+    for (const [position, value] of item.questions.entries()) {
+      if (!replies.has(desktopQuestionId(item.id, position))) pending.push(questionInput(threadId, item.id, position, "async", value));
+    }
+  }
+  return pending;
 }
 
 function turnReader(db?: Database.Database) {
   try {
     const hasId = db?.prepare("select 1 from pragma_table_info('thread_turns') where name='turn_id'").get();
-    return db?.prepare(`select status, started_at, completed_at, rollout_ordinal${hasId ? ",turn_id" : ""} from thread_turns
-      where thread_id = ? order by rollout_ordinal desc limit 1`);
+    const hasEndOffset = db?.prepare("select 1 from pragma_table_info('thread_turns') where name='rollout_end_byte_offset'").get();
+    return db?.prepare(`select status, started_at, completed_at, rollout_ordinal${hasId ? ",turn_id" : ""}${hasEndOffset ? ",rollout_end_byte_offset" : ""} from thread_turns
+      where thread_id = ? order by started_at desc, rollout_ordinal desc limit 1`);
   } catch { return undefined; }
 }
 
@@ -314,27 +388,50 @@ function questionReader(db?: Database.Database) {
   } catch { return undefined; } // Older projections lack thread_items.
 }
 
-function threadQuestionState(home: string, thread: Thread, now: number, lastTurn: ReturnType<typeof turnReader>, pendingQuestion: ReturnType<typeof questionReader>) {
-  const turn = lastTurn?.get(thread.id) as Turn | undefined;
-  const updatedAt = Math.max(thread.updated_at, turn?.completed_at ?? 0, turn?.started_at ?? 0) * 1000;
-  let state: ActivityState = turn?.status === "completed" ? "completed" : turn?.status === "failed" ? "failed"
-    : turn?.status === "interrupted" ? "stopped" : "unknown";
-  const pending = turn?.status === "inProgress" ? pendingQuestion?.(thread.id, turn) ?? [] : [];
-  let inputs = pending;
-  if (turn?.status === "inProgress" || !turn) {
-    const signal = recentSignal(updatedAt, now);
-    if (turn || signal === "working" || (!lastTurn && updatedAt >= now - 7 * 86400_000)) {
-      const tail = tailState(home, thread, now, turn ? signal : "unknown", turn);
-      if (Array.isArray(tail)) {
-        inputs = [...pending, ...tail];
-        state = "waiting";
-      } else {
-        if (tail === "completed" || tail === "stopped") inputs = [];
-        if (!turn || signal === "working") state = tail;
-      }
-    }
+function preferRollout(evidence: RolloutTurn, turn: Turn | undefined, projectedAt: number) {
+  if (!turn) return true;
+  if (evidence.id && evidence.id === turn.turn_id) {
+    return turn.status === "inProgress" || (evidence.status !== "inProgress" && evidence.at >= projectedAt);
   }
-  return { inputs, state, updatedAt, pending };
+  // An item belonging to an older turn can finish after a newer turn starts.
+  // Compare when that item began, rather than promoting it by its completion time.
+  return evidence.kind === "item" ? evidence.since > projectedAt : evidence.at >= projectedAt;
+}
+
+function threadQuestionState(home: string, thread: Thread, now: number, lastTurn: ReturnType<typeof turnReader>, pendingQuestion: ReturnType<typeof questionReader>):
+  { inputs: PendingInput[]; state: ActivityState; updatedAt: number; pending: PendingInput[] } {
+  const turn = lastTurn?.get(thread.id) as Turn | undefined;
+  const projectionAt = Math.max(turn?.completed_at ?? 0, turn?.started_at ?? 0) * 1000;
+  const indexAt = thread.updated_at * 1000;
+  const shouldRead = turn?.status === "inProgress" || (turn ? indexAt > projectionAt : indexAt >= now - 60 * 60_000)
+    || recentSignal(indexAt, now) === "working";
+  const { rows, evidence, fileSize } = shouldRead ? readTurnTail(home, thread, now) : { rows: [], evidence: undefined, fileSize: undefined };
+  const selected = evidence && preferRollout(evidence, turn, projectionAt) ? evidence : undefined;
+  const outsideFile = fileSize !== undefined && (turn?.rollout_end_byte_offset ?? 0) > fileSize;
+  const status = selected?.status ?? (outsideFile ? undefined : turn?.status);
+  const currentId = selected?.id ?? turn?.turn_id;
+
+  if (status === "completed" || status === "failed" || status === "interrupted") {
+    const state = status === "interrupted" ? "stopped" : status;
+    return { state, updatedAt: selected?.at ?? projectionAt, inputs: [], pending: [] };
+  }
+
+  const currentRows = evidence && !selected && evidence.id !== currentId ? [] : rows;
+  const blocking = blockingTailInputs(currentRows, thread.id, selected, currentId);
+  const projected = turn && (!selected?.id || selected.id === turn.turn_id) ? turn
+    : currentId && selected ? { status: "inProgress", turn_id: currentId, rollout_ordinal: 0, started_at: 0, completed_at: 0 } : undefined;
+  const indexed = projected && status === "inProgress" ? pendingQuestion?.(thread.id, projected) ?? [] : [];
+  const pending = indexed.length ? indexed : status === "inProgress" ? asyncTailInputs(currentRows, thread.id, currentId) : [];
+  const updatedAt = Math.max(selected?.at ?? 0, projectionAt, indexAt);
+  let state: ActivityState = "unknown";
+  if (blocking.length) state = "waiting";
+  else if (status === "inProgress") {
+    // An ordinary tool or wait stays part of the active turn. For older turns,
+    // require a writable rollout held by Codex rather than trusting silence.
+    if (recentSignal(selected?.at ?? projectionAt, now) === "working"
+      || (rows.length > 0 && hasConfirmedCodexWriter(thread.rollout_path))) state = "working";
+  }
+  return { inputs: [...pending, ...blocking], state, updatedAt, pending };
 }
 
 function findCodexThread(home: string, threadId: string) {
@@ -439,23 +536,40 @@ export function codexHasNativeReply(threadId: string, ref: CodexQuestionRef, nat
   } catch { return false; } finally { db?.close(); }
 }
 
-function indexedThreads(db: Database.Database, id?: string) {
+function indexedThreads(db: Database.Database, id?: string, since?: number) {
   const columns = new Set((db.pragma("table_info(threads)") as { name: string }[]).map(row => row.name));
-  const optional = ["name", "agent_path", "agent_nickname", "model", "originator", "attached_thread_parent_id"]
+  const optional = ["name", "agent_path", "agent_nickname", "model", "originator", "thread_source", "attached_thread_parent_id"]
     .filter(field => columns.has(field)).map(field => `t.${field},`).join(" ");
   const edges = db.prepare("select 1 from sqlite_master where type='table' and name='thread_spawn_edges'").get();
   return db.prepare(`select t.id, t.source, t.cwd, t.rollout_path, t.updated_at, ${optional}
     ${edges ? "e.parent_thread_id" : "null"} as parent from threads t
     ${edges ? "left join thread_spawn_edges e on e.child_thread_id=t.id" : ""}
-    where t.archived=0${id ? " and t.id=?" : ""}`).all(...(id ? [id] : [])) as Thread[];
+    where t.archived=0${id ? " and t.id=?" : ""}${since !== undefined ? " and t.updated_at>=?" : ""}`).all(...(id ? [id] : []), ...(since !== undefined ? [since] : [])) as Thread[];
 }
 
 function threadParent(thread: Thread) {
   let parent = thread.parent ?? thread.attached_thread_parent_id;
-  if (!parent && thread.source.startsWith("{")) {
+  if (!parent && thread.source?.startsWith("{")) {
     try { parent = JSON.parse(thread.source).subagent?.thread_spawn?.parent_thread_id; } catch { /* Unknown source. */ }
   }
   return parent;
+}
+
+function cliAndExecThreads(rows: Thread[]) {
+  const children = new Map<string, string[]>();
+  const cli = new Set<string>();
+  for (const thread of rows) {
+    // Standalone exec may inherit a Desktop originator. Input still needs proof of ownership.
+    if (thread.source === "cli" || thread.source === "exec") cli.add(thread.id);
+    const parent = threadParent(thread);
+    if (!parent) continue;
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(thread.id);
+    else children.set(parent, [thread.id]);
+  }
+  // Set iteration also visits children added here. IDs are local to this index.
+  for (const id of cli) for (const child of children.get(id) ?? []) cli.add(child);
+  return rows.filter(thread => cli.has(thread.id));
 }
 
 function threadName(thread: Thread) {
@@ -480,19 +594,23 @@ export function codexInboxThread(id: string) {
   } catch { return; } finally { db?.close(); }
 }
 
-export function codexActivity(now: number, since: number, registered: Set<string>) {
-  const home = codexHome();
+export function codexActivity(now: number, since: number, registered: ReadonlySet<string>, scope: CodexActivityHome = { home: codexHome() }) {
+  const { home, namespace = "" } = scope;
+  const identity = (threadId: string) => `codex:${namespace}${threadId}`;
   const file = newest(home, "state");
   if (!file) throw new Error("Missing Codex index.");
-  const historyName = newest(home, "thread_history");
-  const history = historyName && join(home, historyName);
-  const db = localDb(join(home, file));
+  const db = localDb(activityIndex(scope, file));
   let turns: Database.Database | undefined;
   try {
-    try { if (history) turns = localDb(history); } catch { /* Use the rollout if the index is rotating. */ }
+    let historyName: string | undefined;
+    try {
+      historyName = newest(home, "thread_history");
+      if (historyName) turns = localDb(activityIndex(scope, historyName));
+    } catch { /* Use the rollout if the index is rotating. */ }
     const lastTurn = turnReader(turns);
     const pendingQuestion = questionReader(turns);
-    const rows = indexedThreads(db);
+    const indexed = indexedThreads(db);
+    const rows = namespace ? cliAndExecThreads(indexed) : indexed;
     const threads = new Map(rows.map(row => [row.id, row]));
     const items = new Map<string, Observation>();
     function visit(thread: Thread): Observation {
@@ -500,17 +618,27 @@ export function codexActivity(now: number, since: number, registered: Set<string
       if (existing) return existing;
       const parent = threadParent(thread);
       const { inputs, state, updatedAt, pending } = threadQuestionState(home, thread, now, lastTurn, pendingQuestion);
-      const nativeQuestions = inputs.map(input => input.question);
+      // Receipts with raw native IDs are scoped to the service home. Other
+      // profiles can surface the question without advertising that binding.
+      const nativeQuestions = inputs.map(({ question }) => namespace ? { ...question, nativeId: undefined } : question);
       const item: Observation = {
-        id: `codex:${thread.id}`, source: isCliSession(thread) ? "codex-cli" : "codex",
+        id: identity(thread.id), source: isCliSession(thread) || (thread.source === "exec" && thread.thread_source === "user") ? "codex-cli" : "codex",
         name: threadName(thread),
+        ...(scope.label ? { codexProfile: scope.label } : {}),
+        ...(namespace ? { codexOwner: { home, accountId: scope.accountId, threadId: thread.id, rolloutPath: thread.rollout_path } } : {}),
         directory: thread.cwd, model: label(thread.model) || undefined, state, updatedAt,
+        tasks: state === "working" || nativeQuestions.length || updatedAt >= now - 10 * 60_000 || registered.has(thread.id)
+          ? codexTasks(home, thread.rollout_path, thread.id) : undefined,
         questionPending: nativeQuestions?.length ? true : undefined, nativeQuestions,
-        messages: (before, includeTools) => messages(history, home, thread, nativeQuestions.length ? pending : [], before, includeTools)
+        messages: (before, includeTools) => {
+          let history: string | undefined;
+          try { if (historyName) history = activityIndex(scope, historyName); } catch { /* Use the rollout. */ }
+          return messages(history, home, thread, nativeQuestions.length ? pending : [], before, includeTools);
+        }
       };
       items.set(thread.id, item);
       if (parent) {
-        item.parentId = `codex:${parent}`;
+        item.parentId = identity(parent);
         const owner = threads.get(parent);
         if (owner && visit(owner).source === "codex-cli") item.source = "codex-cli";
       }
@@ -523,9 +651,40 @@ export function codexActivity(now: number, since: number, registered: Set<string
     if (turns) {
       try {
         const recent = [...items.entries()].filter(([, item]) => item.updatedAt >= now - DELIVERY_WINDOW_MS || item.state === "working");
-        deliveries = codexDeliveries(turns, now, new Set(threads.keys()), recent.map(([id]) => id));
+        deliveries = codexDeliveries(turns, now, new Set(threads.keys()), recent.map(([id]) => id), namespace);
       } catch { /* Older projections may lack the delivery metadata. */ }
     }
     return { items: [...items.values()], deliveries };
   } finally { db.close(); turns?.close(); }
+}
+
+/** Only latest, failed, top-level turns. Never search arbitrary transcript text
+ * for errors. Lookup by thread keeps large history indexes off the scan path. */
+export function codexQuotaStops(scope: CodexActivityHome, since: number) {
+  const { home } = scope;
+  const state = newest(home, "state"), history = newest(home, "thread_history");
+  if (!state || !history) return [];
+  let index: Database.Database | undefined, turns: Database.Database | undefined, goals: Database.Database | undefined;
+  try {
+    index = localDb(activityIndex(scope, state));
+    turns = localDb(activityIndex(scope, history));
+    const goalFile = newest(home, "goals");
+    if (goalFile) goals = localDb(activityIndex(scope, goalFile));
+    const goalDb = goals ?? index;
+    const goal = goalDb.prepare("select 1 from sqlite_master where type='table' and name='thread_goals'").get()
+      ? goalDb.prepare("select status from thread_goals where thread_id=?") : undefined;
+    const last = turns.prepare(`select turn_id,status,error_json,completed_at from thread_turns
+      where thread_id=? order by rollout_ordinal desc limit 1`);
+    return indexedThreads(index, undefined, Math.floor(since / 1000)).flatMap(thread => {
+      if (threadParent(thread) || !["vscode", "cli", "exec"].includes(thread.source) ||
+          (scope.namespace && thread.source === "vscode") || (thread.thread_source && thread.thread_source !== "user")) return [];
+      const turn = last.get(thread.id) as { turn_id: string; status: string; error_json: string | null; completed_at: number } | undefined;
+      if (turn?.status !== "failed" || !turn.turn_id || !turn.error_json || turn.completed_at < Math.floor(since / 1000)) return [];
+      const error = jsonRecord(turn.error_json);
+      if (error?.codexErrorInfo !== "usageLimitExceeded" && error?.codex_error_info !== "usage_limit_exceeded") return [];
+      const objective = goal?.get(thread.id) as { status: string } | undefined;
+      if (objective && objective.status !== "active") return [];
+      return [{ id: thread.id, turn: turn.turn_id, path: thread.rollout_path, model: thread.model, source: thread.source, cwd: thread.cwd }];
+    });
+  } finally { index?.close(); turns?.close(); goals?.close(); }
 }

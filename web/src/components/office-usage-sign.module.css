@@ -3,6 +3,7 @@
   --frame-front: #384058;
   position: relative;
   isolation: isolate;
+  container-type: inline-size;
   width: min(100% - 8px, 154px);
   margin: 0 auto;
   padding-block: 9px 10px;
@@ -60,6 +61,14 @@
   background: repeating-linear-gradient(#846587 0 2px, #62486a 2px 6px);
   clip-path: polygon(0 0, 100% 3px, 100% calc(100% - 3px), 0 100%);
 }
+.details {
+  display: grid;
+  grid-area: 1 / 1;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  color: inherit;
+  text-align: inherit;
+}
 .brand {
   display: flex;
   flex-direction: column;
@@ -76,12 +85,14 @@
   color: #fff0cb;
   text-shadow: 0 0 5px #ff8cae, 0 1px #67385d;
 }
-.brand > span {
+.brand > span[lang="ja"] {
   font: 850 min(20px, 11.6cqw)/1 "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
   letter-spacing: -.025em;
   white-space: nowrap;
 }
-.brand > strong { font: 800 9px/1 ui-monospace, monospace; letter-spacing: .13em; text-transform: uppercase; }
+.brand > strong { font: 800 9px/1.1 ui-monospace, monospace; letter-spacing: .08em; text-align: center; text-transform: uppercase; }
+.brand > small { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 9px; font-weight: 650; line-height: 1.1; color: #fee3d9; }
+.connections { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 3px; max-width: 100%; }
 .display {
   display: grid;
   min-width: 0;
@@ -95,19 +106,47 @@
 .account {
   min-width: 0;
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 60px), 1fr));
   gap: 4px;
-  padding: 1px 0 6px;
-  border-bottom: 1px solid #65ad9b58;
+}
+.limit {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid #65ad9b50;
+  background: #102530a6;
+}
+.limit:first-child, .limit[data-wide], .limit:nth-child(2):last-child { grid-column: 1 / -1; }
+.limit:first-child {
+  border-color: #65ad9b8c;
+  background: #173a40b3;
+}
+.figure {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 1px 3px;
+  min-width: 0;
+  color: #b9d6d1;
+  font-size: 10px;
+  line-height: 1.15;
 }
 .quota {
   color: #a7ffcf;
-  font: 800 min(30px, 18cqw)/1.12 ui-monospace, monospace;
-  letter-spacing: -.065em;
-  white-space: nowrap;
+  font: 800 clamp(13px, 10cqw, 16px)/1.1 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.045em;
+  overflow-wrap: anywhere;
   text-shadow: 0 0 9px #74edc058, 0 2px #13273f;
 }
-.window { min-width: 0; color: #d3ecdf; font-size: 10px; font-weight: 750; line-height: 1.12; }
-.mount .window time { display: block; text-wrap: balance; color: #aec8d4; font-size: 9px; font-weight: 550; margin-top: 2px; }
+.limit:first-child .quota { font-size: clamp(20px, 18cqw, 30px); }
+.limit:first-child .quota[data-unlimited] { font-size: clamp(17px, 13cqw, 21px); }
+.window { min-width: 0; color: #d3ecdf; font-size: 11px; font-weight: 750; line-height: 1.15; overflow-wrap: anywhere; }
+.mount .limit time { color: #aec8d4; font-size: 9px; font-weight: 550; line-height: 1.15; overflow-wrap: anywhere; }
+.usage { display: grid; min-width: 0; margin-top: 5px; border-top: 1px solid #65ad9b58; }
+.usageTag { color: #adbacb; font-size: 9px; line-height: 1.2; margin-top: 5px; }
 .caption {
   min-width: 0;
   display: flex;
@@ -143,18 +182,40 @@
   padding-bottom: 2px;
 }
 .counts strong { min-width: 0; color: #fcdfab; text-transform: none; overflow-wrap: anywhere; }
-.action { min-height: 15px; display: grid; place-items: center; color: #ffd58a; background: #593849; border: 1px solid #c17a68; }
-.action svg { height: 12px; margin-inline: -2px; }
-.billboard:is(:hover, :focus-visible) .action { color: #3a2838; background: #ffd79a; }
-.billboard:hover .brand { background-color: #945071; }
-:global(html[data-keyboard]) .billboard:focus-visible { outline: 2px solid #fdf2b5; outline-offset: 6px; }
+.action, .cycle { color: #ffd58a; background: #593849; border: 1px solid #c17a68; }
+.action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 20px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.action svg { flex: none; }
+.details:is(:hover, :focus-visible) .action, .cycle:is(:hover, :focus-visible) { color: #3a2838; background: #ffd79a; }
+.details:hover .brand { background-color: #945071; }
+.billboard .details:focus-visible { outline: 2px solid #fdf2b5; outline-offset: 4px; }
+.billboard[data-cycling] .action { min-height: 24px; margin-inline-end: 26px; }
+.cycle {
+  display: grid;
+  place-items: center;
+  position: relative;
+  z-index: 1;
+  grid-area: 1 / 1;
+  place-self: end;
+  width: 24px;
+  height: 24px;
+}
+.billboard .cycle:focus-visible { outline: 2px solid #fdf2b5; outline-offset: 1px; }
 
 @container office-scene (width < 720px) {
   .mount { width: 100%; padding-block: 4px 32px; }
   .mount::before, .mount::after { width: 9px; bottom: 4px; }
-  .billboard { grid-template-columns: minmax(0, 1fr) 15px; min-height: 44px; }
   .brand { min-height: 0; padding-block: 3px; }
-  .brand > span { font-size: 12px; }
-  .display { display: none; }
-  .action svg { height: 16px; }
+  .brand > span[lang="ja"] { font-size: min(17px, 10cqw); }
+  .usage { display: none; }
+  .action { min-height: 24px; }
 }

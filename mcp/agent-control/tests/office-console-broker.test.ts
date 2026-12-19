@@ -8,13 +8,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startControlServer } from "../src/control-server.js";
-import { dispatchOfficeConsoleCommand, OFFICE_CONSOLE_POLL } from "../src/office-console-broker.js";
+import { dispatchOfficeConsoleCommand, OfficeConsoleBroker, OFFICE_CONSOLE_POLL } from "../src/office-console-broker.js";
 import type { InboxView } from "../src/office-inbox-protocol.js";
+import type { WidgetResult } from "../src/office-widget-protocol.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createController } from "../src/core/factory.js";
+import { createMcpSession } from "../src/mcp-server.js";
 import { SqliteStore } from "../src/storage/sqlite-store.js";
 import { UserQuestions } from "../src/core/user-questions.js";
 import { createWindowsOfficeListener, windowsOfficeClientOptions } from "../src/office-console-windows-ipc.js";
 
-type Receipt = { id: string; status: "applied" | "unavailable"; message?: string; inbox?: InboxView };
+type Receipt = { id: string; status: "applied" | "unavailable"; message?: string; inbox?: InboxView; widget?: WidgetResult };
 type BrowserCommand = { id: string; expiresAt: number; action: string; target?: unknown };
 
 const windows = process.platform === "win32";
@@ -132,6 +137,75 @@ describe.skipIf(!windows && process.geteuid === undefined)("Office browser conso
     }, deliveryWait);
     await expect(select).resolves.toMatchObject({ status: "unavailable", message: expect.stringContaining("changed") });
     expect(await (await poll(main)).json()).toEqual({});
+  }, ipcTimeout);
+
+  it("opens Mail in the main desktop and requires a receipt from the matching reader", async () => {
+    const browser = await consoleServer("http://localhost:3888");
+    const messageId = "a".repeat(64);
+    const connectionId = "b".repeat(64);
+    const desktop = new OfficeConsoleBroker(async () => ({ status: "not_found", message: "Unused in this test" }),
+      true, undefined, async () => ({ target: { messageId, connectionId } }));
+    await desktop.start();
+    try {
+      const tab = aPage();
+      const main = { ...aPage(false), desktop: true };
+      await browser(tab);
+      await expect(dispatchOfficeConsoleCommand({ action: "open_mail", destination: { message_id: messageId } }))
+        .resolves.toMatchObject({ status: "no_console" });
+      desktop.poll(main);
+      const result = dispatchOfficeConsoleCommand({ action: "open_mail", destination: { message_id: messageId } });
+      const command = await vi.waitFor(() => {
+        const { command } = desktop.poll(main);
+        expect(command).toMatchObject({ action: "open_mail", target: { messageId, connectionId } });
+        return command!;
+      }, deliveryWait);
+      expect(await (await browser(tab)).json()).toEqual({});
+      const receipt = { id: command.id, status: "applied" as const };
+      desktop.poll({ ...main, pageId: randomUUID(), receipt: { ...receipt, status: "unavailable" } });
+      desktop.poll({ ...main, mailReaderId: command.id, receipt });
+      await expect(result).resolves.toEqual({ status: "applied", commandId: command.id, console: "desktop" });
+    } finally { desktop.close(); }
+  }, ipcTimeout);
+
+  it("discovers widget actions through MCP and only applies them on the intended desktop", async () => {
+    const browser = await consoleServer("http://localhost:3888");
+    const desktop = await consoleServer("http://localhost:3889", true);
+    const tab = aPage(), main = { ...aPage(false), desktop: true };
+    await browser(tab);
+    await desktop(main);
+    const { controller, store } = createController(undefined, { interactiveOnly: true });
+    const mcp = createMcpSession(controller, store);
+    const client = new Client({ name: "widget-operator", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const identity = { threadId: randomUUID() };
+      const discover = await client.callTool({ name: "widget_actions_list", arguments: {}, _meta: identity });
+      expect(discover.isError).not.toBe(true);
+      expect(JSON.parse((discover.content as { text: string }[])[0].text)).toMatchObject({
+        scope: "visible_desktop", provider_writes: false, widgets: [
+          { widget: "teams", actions: expect.arrayContaining([expect.objectContaining({ operation: "mark_all_seen" })]) },
+          { widget: "telegram" }
+        ]
+      });
+      const action = { widget: "teams", operation: "mark_seen", message_id: "fixture-message" } as const;
+      const noOperator = await client.callTool({ name: "widget_action_run", arguments: action });
+      expect(noOperator.isError).toBe(true);
+      const run = client.callTool({ name: "widget_action_run", arguments: action, _meta: identity });
+      const id = await vi.waitFor(async () => {
+        const { command } = await (await desktop(main)).json();
+        expect(command).toMatchObject({ action: "widget", operation: action });
+        return command.id;
+      }, deliveryWait);
+      expect(await (await browser(tab)).json()).toEqual({});
+      await desktop({ ...main, pageId: randomUUID(), receipt: { id, status: "unavailable" } });
+      await desktop({ ...main, receipt: { id, status: "applied", widget: action } });
+      const result = await run;
+      expect(JSON.parse((result.content as { text: string }[])[0].text)).toMatchObject({
+        status: "applied", console: "desktop", widget: action
+      });
+    } finally { await client.close(); await mcp.close(); await controller.dispose(); store.close(); }
   }, ipcTimeout);
 
   it("declines ambiguous consoles and accepts a reload receipt only from the new visible page", async () => {

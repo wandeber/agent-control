@@ -1,0 +1,5 @@
+.mention { font-weight: 750; }
+.code { border-radius: 3px; padding-inline: 2px; background: #ffffff19; overflow-wrap: anywhere; }
+.quote { padding-inline-start: 4px; border-inline-start: 2px solid currentColor; }
+.link { text-decoration: underline; text-underline-offset: 2px; }
+.spoiler { padding-inline: 3px; border-radius: 3px; background: #ffffff20; text-decoration: underline; }

@@ -1,4 +1,4 @@
-import { Activity, Bot, Building2, ChartNoAxesColumn, ChevronUp, LoaderCircle, MessagesSquare, PanelLeft, PanelsTopLeft, Radio, RefreshCw, Unplug, Users, Workflow } from "lucide-react";
+import { Activity, CalendarDays, Bot, Mail, Send, Building2, ChartNoAxesColumn, ChevronUp, CloudLightning, LoaderCircle, MessageCircle, MessagesSquare, PanelLeft, PanelsTopLeft, Radio, RefreshCw, Unplug, Users, Workflow } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
 import { useConsoleSelection } from "./console-selection";
 import { MenuButton } from "./menu-button";
@@ -12,7 +12,12 @@ const destinations = [
   { id: "console", label: "Full Console", icon: PanelsTopLeft },
   { id: "flows", label: "Flows", icon: Workflow },
   { id: "agents", label: "Agents", icon: Bot },
-  { id: "usage", label: "Usage", icon: ChartNoAxesColumn }
+  { id: "usage", label: "Usage", icon: ChartNoAxesColumn },
+  { id: "teams", label: "Teams", icon: MessageCircle },
+  { id: "calendar", label: "Calendar", icon: CalendarDays },
+  { id: "telegram", label: "Telegram", icon: Send },
+  { id: "mail", label: "Mail", icon: Mail },
+  { id: "relay", label: "Live updates", icon: CloudLightning }
 ] as const;
 
 export type DesktopDestination = typeof destinations[number]["id"] | "office";
@@ -26,13 +31,21 @@ const connectionStates = {
   connecting: { label: "Connecting", icon: LoaderCircle },
   offline: { label: "Offline", icon: Unplug }
 };
+const sidebarPreferenceKey = "agent-control:desktop-sidebar-collapsed";
 
-function ConnectionMenu() {
+function readSidebarPreference() {
+  try {
+    const saved = window.localStorage.getItem(sidebarPreferenceKey);
+    if (saved === "true" || saved === "false") return saved === "true";
+  } catch { /* The sidebar can still be toggled for this session. */ }
+}
+
+function ConnectionMenu({ collapsed }: { collapsed: boolean }) {
   const { connection, refreshCurrentScreen } = useConsoleSelection();
   const { label, icon: Icon } = connectionStates[connection];
   const version = window.__AGENT_CONTROL_VERSION__;
   return <div className={styles.footer} data-state={connection}>
-    <span className="sr-only" role="status">{label}</span>
+    <span className={styles.connectionStatus} role="status">{label}</span>
     <MenuButton className={styles.connection} panelClassName={styles.connectionPanel}
       label={"Connection · " + label} trigger={<>
         <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
@@ -42,31 +55,38 @@ function ConnectionMenu() {
       <div className={styles.identity}>
         <strong>Agent Control</strong>
         {version && <small>v{version}</small>}
-        <span>{label}</span>
+        {collapsed && <span>{label}</span>}
       </div>
       <button type="button" onClick={refreshCurrentScreen}><RefreshCw size={14} aria-hidden="true" />Refresh view</button>
     </MenuButton>
   </div>;
 }
 
-export function DesktopNavigation({ screen, onNavigate }: {
+export function DesktopNavigation({ screen, onNavigate, unreadCounts }: {
   screen: string;
+  unreadCounts: Partial<Record<DesktopDestination, number>>;
   onNavigate: (destination: DesktopDestination) => void;
 }) {
   const windows = window.__AGENT_CONTROL_PLATFORM__ === "windows";
   const mac = window.__AGENT_CONTROL_PLATFORM__ === "macos";
-  const [compact] = useState(() => window.matchMedia("(max-width: 1040px)"));
-  const [collapsed, setCollapsed] = useState(() => compact.matches);
+  const [breakpoint] = useState(() => window.matchMedia("(max-width: 1040px)"));
+  const [compact, setCompact] = useState(() => breakpoint.matches);
+  const [preference, setPreference] = useState(readSidebarPreference);
+  const collapsed = preference ?? compact;
   useEffect(() => {
-    const resize = () => setCollapsed(compact.matches);
-    compact.addEventListener("change", resize);
-    return () => compact.removeEventListener("change", resize);
-  }, [compact]);
+    const resize = () => setCompact(breakpoint.matches);
+    breakpoint.addEventListener("change", resize);
+    return () => breakpoint.removeEventListener("change", resize);
+  }, [breakpoint]);
   const toggleLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
   return <>
     <div className={styles.titlebar} data-collapsed={collapsed} data-tauri-drag-region={mac ? "" : undefined}>
       <button type="button" className="desktop-sidebar-toggle" aria-label={toggleLabel} title={toggleLabel} aria-expanded={!collapsed}
-        aria-controls="desktop-navigation" onClick={() => setCollapsed(!collapsed)}>
+        aria-controls="desktop-navigation" onClick={() => {
+          setPreference(!collapsed);
+          try { window.localStorage.setItem(sidebarPreferenceKey, String(!collapsed)); }
+          catch { /* Keep the choice in memory. */ }
+        }}>
         <PanelLeft size={20} aria-hidden="true" />
       </button>
       {screen !== "office" && <span data-tauri-drag-region={mac ? "" : undefined}>
@@ -76,21 +96,25 @@ export function DesktopNavigation({ screen, onNavigate }: {
     <aside id="desktop-navigation" className={styles.rail} data-collapsed={collapsed} data-tauri-drag-region={mac ? "" : undefined}>
       <nav aria-label="Agent Control screens">
         {destinations.map(({ id, label, icon: Icon }, index) => {
-          const shortcut = (windows ? "Ctrl+" : "⌘") + (index + 1);
-          const ariaShortcut = (windows ? "Control+" : "Meta+") + (index + 1);
+          const withAlt = index >= 9;
+          const digit = withAlt ? index - 7 : index + 1;
+          const shortcut = (windows ? withAlt ? "Ctrl+Alt+" : "Ctrl+" : withAlt ? "⌥⌘" : "⌘") + digit;
+          const ariaShortcut = (windows ? "Control+" : "Meta+") + (withAlt ? "Alt+" : "") + digit;
           const active = screen === id || (screen === "office" && id === "building");
+          const unread = unreadCounts[id] ?? 0;
           return <Fragment key={id}>
-            {(index === 2 || index === 5) && <hr />}
+            {(index === 2 || index === 5 || index === 8) && <hr />}
             <button type="button" onClick={() => onNavigate(id)} aria-current={active ? "page" : undefined}
-              aria-label={label} aria-keyshortcuts={ariaShortcut} title={label + " (" + shortcut + ")"}>
+              aria-label={unread ? `${label}, ${unread} unread` : label} aria-keyshortcuts={ariaShortcut}>
               <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
               <span>{label}</span>
-              <kbd aria-hidden="true">{shortcut}</kbd>
+              {unread > 0 && <i className={styles.unread} aria-hidden="true"/>}
+              <kbd aria-hidden="true" data-label={label}>{shortcut}</kbd>
             </button>
           </Fragment>;
         })}
       </nav>
-      <ConnectionMenu />
+      <ConnectionMenu collapsed={collapsed} />
     </aside>
   </>;
 }

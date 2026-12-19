@@ -1,7 +1,7 @@
 // Exercise the installed application, including the native webview's acknowledgements.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -18,6 +18,8 @@ const resources = windows ? root : join(root, "Contents/Resources");
 const helper = join(resources, "control/skills/agent-office/scripts/office.mjs");
 const execute = promisify(execFile);
 const home = await mkdtemp(join(tmpdir(), "Agent Control test "));
+const telegramScope = createHash("sha256").update(join(home, "credentials")).digest("hex");
+const telegramFixture = { apiId: "12345", apiHash: "a".repeat(32) };
 const servers = [createServer(), createServer()];
 const [web, api] = await Promise.all(servers.map(async server => {
   server.listen(0, "localhost");
@@ -36,12 +38,31 @@ const env = {
   AGENT_CONTROL_DESKTOP_PORT: String(web), AGENT_CONTROL_DESKTOP_API_PORT: String(api), AGENT_CONTROL_DESKTOP_TRACE: "1",
   APPDATA: join(home, "Roaming"),
   HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "Local"), XDG_DATA_HOME: join(home, "data"),
-  AGENT_CONTROL_HOME: home, AGENT_CONTROL_DB: join(home, "state.sqlite"), CODEX_HOME: join(home, ".codex"),
+  AGENT_CONTROL_HOME: home, AGENT_CONTROL_DB: join(home, "state.sqlite"), AGENT_CONTROL_DESKTOP_CODEX_HOME: join(home, ".codex"),
   AGENT_CONTROL_CODEX_CLI_BIN: join(home, "no-codex"), AGENT_CONTROL_PI_BIN: join(home, "no-pi"),
   PI_CODING_AGENT_DIR: join(home, "agent"), PI_CODING_AGENT_SESSION_DIR: join(home, "pi"),
   XDG_CONFIG_HOME: join(home, "config"), AGENT_CONTROL_OPENCODE_DB: join(home, "opencode.db"),
   AGENT_CONTROL_OPENCHAMBER_PORT: "0", CODEX_THREAD_ID: randomUUID()
 };
+// A CLI-launched app must keep Desktop primary, even when both homes have an index.
+const cliHome = join(home, "inherited-cli");
+const desktopHome = join(home, ".codex");
+env.CODEX_HOME = cliHome;
+if (!windows) delete env.AGENT_CONTROL_DESKTOP_CODEX_HOME;
+const firstDesktop = randomUUID(), externalCli = randomUUID(), nextDesktop = randomUUID();
+async function indexThread(directory, id, source) {
+  await mkdir(directory, { recursive: true });
+  await execute(join(bin, windows ? "node.exe" : "node"), ["-e", `
+    const [database, id, source] = process.argv.slice(1);
+    const db = new (require("better-sqlite3"))(database);
+    db.exec("create table if not exists threads (id,source,cwd,rollout_path,updated_at,archived)");
+    db.prepare("insert into threads values (?,?,?,'',unixepoch(),0)").run(id,source,process.cwd());
+    db.close();
+  `, join(directory, "state_5.sqlite"), id, source], { env, cwd: join(resources, "control/mcp/agent-control") });
+}
+await indexThread(desktopHome, firstDesktop, "vscode");
+await indexThread(cliHome, externalCli, "exec");
+
 if (windows) {
   // PowerShell and DPAPI need the Windows account's profile. Keep the console
   // registry, WebView2 and all harness data in the test directories instead.
@@ -64,6 +85,30 @@ if (windows) {
     await api.close();
   `], { env: { ...env, AGENT_CONTROL_DB: join(home, "probe.sqlite") }, cwd: join(resources, "control"), timeout: 30000 });
   console.log("The installed Windows service registered its private IPC endpoint.");
+  await execute(join(bin, "node.exe"), ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { dirname, join } from "node:path";
+    import { readFile } from "node:fs/promises";
+    import { createWindowsTelegramStorage } from "./dist/rooms/telegram-windows.js";
+    import { configure, init } from "tdl";
+    import { getTdjson } from "prebuilt-tdlib";
+    configure({ tdjson: getTdjson(), verbosityLevel: 0 });
+    init();
+    const [scope] = process.argv.slice(1);
+    const first = createWindowsTelegramStorage(scope);
+    const key = await first.state.encryptionKey();
+    assert.equal(Buffer.from(key, "base64").length, 32);
+    await first.state.connected();
+    const second = createWindowsTelegramStorage(scope);
+    assert.equal(await second.state.wasConnected(), true);
+    assert.equal(await second.state.encryptionKey(), key);
+    const ciphertext = await readFile(join(dirname(second.state.directory), "session-key.dpapi"));
+    assert(!ciphertext.includes(Buffer.from(key, "base64")));
+    assert(!ciphertext.includes(Buffer.from(key)));
+    await second.state.disconnected();
+    assert.equal(await first.state.wasConnected(), false);
+  `, telegramScope], { env, cwd: join(resources, "control/mcp/agent-control"), timeout: 35000 });
+  console.log("The installed Windows runtime loaded TDLib and reopened its DPAPI-protected session key.");
 }
 // A test instance must not restore windows from a previous macOS app session.
 const args = windows ? [] : ["-ApplePersistenceIgnoreState", "YES"];
@@ -104,6 +149,43 @@ try {
     return true;
   });
   assert.equal((await fetch(control + "/office", { headers: { origin: "http://localhost:1" } })).status, 403);
+  if (windows) {
+    const telegram = (path = "", method = "GET", registration) => fetch(control + "/rooms/telegram" + path, {
+      method, headers: { origin, ...(registration ? { "content-type": "application/json" } : {}) },
+      body: registration && JSON.stringify(registration), signal: AbortSignal.timeout(25000)
+    });
+    const setup = await telegram();
+    assert.equal(setup.status, 200);
+    assert.equal((await setup.json()).status, "setup");
+    const saved = await telegram("/registration", "POST", telegramFixture);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), { status: "disconnected" });
+    // A separate process must be able to read it without the room's in-memory cache.
+    await execute(join(bin, "node.exe"), ["--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { dirname, join } from "node:path";
+      import { readFile } from "node:fs/promises";
+      import { createWindowsTelegramStorage } from "./dist/rooms/telegram-windows.js";
+      const [scope, fixture] = process.argv.slice(1);
+      const { registration, state } = createWindowsTelegramStorage(scope);
+      const project = JSON.parse(fixture);
+      assert.deepEqual(await registration.read(), project);
+      const ciphertext = await readFile(join(dirname(state.directory), "registration.dpapi"));
+      assert(!ciphertext.includes(Buffer.from(project.apiHash)));
+    `, telegramScope, JSON.stringify(telegramFixture)], { env, cwd: join(resources, "control/mcp/agent-control"), timeout: 30000 });
+    const removed = await telegram("/registration", "DELETE");
+    assert.equal(removed.status, 200);
+    assert.deepEqual(await removed.json(), { status: "setup" });
+    console.log("The installed Windows app saved, reopened and removed a Telegram registration.");
+  }
+  const activity = async () => (await fetch(control + "/activity", { headers: { origin } })).json();
+  const baseline = await activity();
+  assert.equal(baseline.sources.codex, "local");
+  assert(baseline.items.some(item => item.id === "codex:" + firstDesktop));
+  assert(baseline.items.some(item => item.id.endsWith(":" + externalCli) && item.source === "codex-cli"));
+  await indexThread(desktopHome, nextDesktop, "vscode");
+  await waitForReady(async () => (await activity()).items.some(item => item.id === "codex:" + nextDesktop), 15_000);
+  console.log("The installed app detected both Codex homes and a new Desktop thread after startup.");
   const dictation = await (await fetch(control + "/chat/transcribe", { headers: { origin } })).json();
   assert.equal(dictation.localModel, windows ? "whisper-base" : process.arch === "arm64" ? "qwen3-asr" : null);
   await waitForReady(async () => {

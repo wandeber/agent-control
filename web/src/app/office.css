@@ -135,7 +135,7 @@
   position:relative; display:flex; flex-direction:column; justify-content:center; flex:1 0 auto;
   width:min(100%,1780px); margin:auto; padding:0 var(--gutter) 1.4vh;
 }
-.office-shell[data-view=offices] .office-content {
+.office-shell[data-view=offices] .office-content:not(:has([data-office-viewport])) {
   padding-inline-end:calc(var(--gutter) + var(--side-sign));
 }
 @container office-scene (width < 720px) {
@@ -149,6 +149,7 @@
 /* A closing room keeps its width until the last traveler crosses the door. */
 .office-building:not(.office-common):has(.office-floor > .office-room:only-of-type) { width:min(100%,94dvh,1060px); }
 .office-common { width:min(100%,max(900px,120dvh),1290px); }
+.office-common:has([data-office-viewport]) { width:min(100%,calc(max(900px,120dvh) + var(--side-sign)),calc(1290px + var(--side-sign))); }
 .office-roof { position:relative; height:clamp(57px,9vh,118px); margin-inline:-7px; border-bottom:5px solid #855967; }
 .office-roof svg { width:100%; height:100%; display:block; }
 .office-roof::after {

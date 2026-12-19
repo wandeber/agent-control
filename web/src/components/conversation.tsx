@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, Box, Check, ChevronDown, Folder, Headphones, LoaderCircle, LockKeyhole, Pi,
   RefreshCw, SquareTerminal, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { dictationCapability, optionKey, options, projects, readDictation, saveDictation, send, transcribe,
+import { codexAccounts, dictationCapability, optionKey, options, projects, readDictation, saveDictation, send, transcribe,
   type ChatHarness, type ChatLocation, type ChatReceipt, type ChatTarget, type Dictation, type LocalDictationModel } from "@/lib/chat";
 import { ChatComposer } from "./chat-composer";
 import { projectDirectory, projectFolderExample, projectFolderName } from "@/lib/office";
@@ -162,6 +162,10 @@ export function NewChat({ initialProject, projectId, close, onStarted, room }: {
   const { data, error } = useQuery({ queryKey: ["chat-projects"], queryFn: ({ signal }) => projects(signal),
     retry: false, networkMode: "always" });
   const [harness, choose] = useState<ChatHarness>("codex-cli");
+  const [account, chooseAccount] = useState("");
+  const accounts = useQuery({ queryKey: ["codex-accounts"], queryFn: ({ signal }) => codexAccounts(signal),
+    enabled: harness === "codex-cli", retry: false, networkMode: "always" });
+  const codexAccount = harness === "codex-cli" && account ? account : undefined;
   const [title, setTitle] = useState("");
   const [path, setPath] = useState<string>();
   const [custom, setCustom] = useState("");
@@ -186,6 +190,16 @@ export function NewChat({ initialProject, projectId, close, onStarted, room }: {
           <button type="button" key={id} onClick={() => choose(id)} aria-pressed={harness === id}>
             <Icon size={17}/>{name}
           </button>)}</div>
+        {harness === "codex-cli" && (account || accounts.data?.some(item => item.id !== "default")) && <label>Codex account
+          <span className={styles.select}>
+            <select aria-label="Codex account" value={account} onChange={event => chooseAccount(event.target.value)}>
+              <option value="">Default</option>
+              {accounts.data?.filter(item => item.id !== "default").map(item =>
+                <option key={item.id} value={item.id}>{item.label}</option>)}
+              {account && !accounts.data?.some(item => item.id === account) && <option value={account} disabled>Account unavailable</option>}
+            </select><ChevronDown size={14}/>
+          </span>
+        </label>}
         <div className={styles.row}>
           <label>Project
             <span className={styles.select}>
@@ -213,7 +227,7 @@ export function NewChat({ initialProject, projectId, close, onStarted, room }: {
         {error && !directory && <span role="alert">{error.message}</span>}
         <label>Agent name <input maxLength={100} value={title} placeholder="Optional · pick a name for me" onChange={e => setTitle(e.target.value)}/></label>
       </fieldset>
-      <Compose target={{ harness, directory, title, sandbox: harness === "openchamber" ? undefined : sandbox, location }}
+      <Compose target={{ harness, directory, title, codexAccount, sandbox: harness === "openchamber" ? undefined : sandbox, location }}
         draftKey={"new:" + (room?.departmentId ?? projectId ?? "general")} onSent={onStarted} onSending={setSending} autoFocus/>
     </div>
   </Sheet>;

@@ -47,6 +47,7 @@
 .rail hr { border: 0; height: 12px; margin: 0; }
 
 .rail nav button, .connection > button {
+  position: relative;
   display: grid;
   align-items: center;
   grid-template-columns: 16px 1fr auto;
@@ -67,8 +68,25 @@
 .rail nav button[aria-current="page"] { color: #e6fff6; background: #354c50; font-weight: 625; }
 .rail nav button[aria-current="page"] svg { color: #a0efcf; }
 .rail button:focus-visible { outline: 2px solid #96e5c7; outline-offset: -2px; }
-.rail kbd { color: #a09eb6; font: 10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+.rail kbd { visibility: hidden; color: #a09eb6; font: 10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+.rail nav button:is(:hover, :focus-visible) kbd { visibility: visible; }
 .rail nav button[aria-current="page"] kbd { color: #b7d2ca; }
+.rail[data-collapsed="true"] nav kbd {
+  position: fixed;
+  z-index: 20;
+  inset-inline-start: var(--desktop-rail-width);
+  padding: 5px 8px;
+  border: 1px solid #48485c;
+  border-radius: 6px;
+  color: #edecf5;
+  background: #272838;
+  pointer-events: none;
+}
+.rail[data-collapsed="true"] nav kbd::before {
+  content: attr(data-label);
+  margin-inline-end: 8px;
+  font-size: 12px;
+}
 
 .footer {
   margin-top: auto;
@@ -77,6 +95,14 @@
 }
 .footer[data-state="connecting"] { --signal: #f0c77e; }
 .footer[data-state="offline"] { --signal: #ffa298; }
+.connectionStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .connection { position: relative; }
 .connection > button { width: 100%; color: #cccbd9; }
 .connection > button > svg:first-child { justify-self: center; color: var(--signal); }
@@ -106,10 +132,10 @@
 }
 .identity::before {
   content: "";
-  grid-row: span 2;
   height: 30px;
   background: url("/agent-control.svg") center / contain no-repeat;
 }
+.rail[data-collapsed="true"] .identity::before { grid-row: span 2; }
 .identity small { color: #b4b2c8; font-size: 11px; }
 .identity span { grid-column: 2 / -1; color: var(--signal); font-size: 12px; }
 .connectionPanel button {
@@ -121,7 +147,7 @@
   border-radius: 7px;
 }
 
-.rail[data-collapsed="true"] nav :is(span, kbd),
+.rail[data-collapsed="true"] nav span,
 .rail[data-collapsed="true"] .connection > button > :not(:first-child),
 .titlebar[data-collapsed="false"] span {
   visibility: hidden;
@@ -133,10 +159,10 @@
   .titlebar { transition: padding-inline-start var(--desktop-slide), background-color var(--desktop-slide), box-shadow var(--desktop-slide); }
   .rail nav button, .connection > button { transition: padding-inline-start var(--desktop-slide), min-height var(--desktop-slide); }
   .footer[data-state="connecting"] .connection > button > svg:first-child { animation: connecting 1s linear infinite; }
-  .rail nav :is(span, kbd), .titlebar span, .connection > button > :not(:first-child) {
+  .rail nav span, .titlebar span, .connection > button > :not(:first-child) {
     transition: opacity 130ms ease-out 85ms, transform 150ms ease-out 85ms, visibility 0s 85ms, rotate 180ms ease-out;
   }
-  .rail[data-collapsed="true"] nav :is(span, kbd),
+  .rail[data-collapsed="true"] nav span,
   .rail[data-collapsed="true"] .connection > button > :not(:first-child),
   .titlebar[data-collapsed="false"] span {
     transition: opacity 75ms ease-out, transform 85ms ease-out, visibility 0s 85ms;
@@ -144,3 +170,14 @@
 }
 
 @keyframes connecting { to { rotate: 360deg; } }
+
+.unread {
+  position: absolute;
+  inset-inline-start: 20px;
+  top: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: #e59b41;
+  box-shadow: 0 0 6px #fbbd73;
+}

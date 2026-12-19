@@ -721,6 +721,7 @@ interface StdioProcessSpec {
   args: string[];
   cwd?: string;
   detached?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export class CodexAppServerClient {
@@ -912,7 +913,8 @@ export class CodexAppServerClient {
     await new Promise<void>((resolve, reject) => {
       const detached = process.platform !== "win32" && typeof command === "object" && command.detached;
       const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached,
-        cwd: typeof command === "object" ? command.cwd : undefined });
+        cwd: typeof command === "object" ? command.cwd : undefined,
+        env: typeof command === "object" && command.env ? { ...process.env, ...command.env } : undefined });
       const exit = new Promise<void>(done => { child.once("close", () => { this.ownedProcesses.delete(child); done(); }); });
       this.ownedProcesses.set(child, exit);
       const timeout = setTimeout(() => {

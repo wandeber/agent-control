@@ -1,7 +1,7 @@
 import { ControllerError } from "../core/errors.js";
 import { collectCodexUsage } from "./codex.js";
 import { collectLocalUsage } from "./local.js";
-import { collectCodexQuota, collectConnectedProviderQuotas } from "./quotas.js";
+import { collectNativeCodexQuotas, collectCodexQuota, collectConnectedProviderQuotas } from "./quotas.js";
 import { summarizeUsage } from "./summary.js";
 const DAY_MS = 86_400_000;
 const CACHE_MS = 60_000;
@@ -42,6 +42,7 @@ function filter(query) {
 export class UsageDashboardService {
     attribution;
     codexLimitCache = new UsageCache();
+    nativeCodexLimitsCache = new UsageCache();
     providerLimitsCache = new UsageCache();
     codexCaches = { 1: new UsageCache(), 7: new UsageCache(), 30: new UsageCache() };
     localCaches = { 1: new UsageCache(), 7: new UsageCache(), 30: new UsageCache() };
@@ -68,12 +69,13 @@ export class UsageDashboardService {
         const client = query.get("client");
         if (client !== null && client !== "codex")
             throw new ControllerError("Choose a supported quota client.", "validation");
-        const codex = this.codexLimitCache.read(collectCodexQuota);
         if (client === "codex") {
-            const { observedAt, value } = await codex;
+            const { observedAt, value } = await this.codexLimitCache.read(collectCodexQuota);
             return { observedAt, meters: [value] };
         }
-        const [native, providers] = await Promise.all([codex, this.providerLimitsCache.read(collectConnectedProviderQuotas)]);
-        return { observedAt: Math.max(native.observedAt, providers.observedAt), meters: [native.value, ...providers.value] };
+        const [native, providers] = await Promise.all([
+            this.nativeCodexLimitsCache.read(collectNativeCodexQuotas), this.providerLimitsCache.read(collectConnectedProviderQuotas)
+        ]);
+        return { observedAt: Math.max(native.observedAt, providers.observedAt), meters: [...native.value, ...providers.value] };
     }
 }

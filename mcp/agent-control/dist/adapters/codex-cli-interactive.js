@@ -1,3 +1,4 @@
+import { cliEnvironment } from "../usage/codex-cli-profiles.js";
 import { requireCodexExecutable } from "../core/executables.js";
 import { executionHarness } from "../core/harnesses.js";
 import Database from "../storage/database.js";
@@ -39,7 +40,7 @@ export async function runInteractiveCliTurn(job, control) {
             "app-server", "--listen", "stdio://",
             ...(configured?.app_server_overrides ?? []).flatMap((entry) => ["-c", entry])
         ],
-        cwd: job.cwd,
+        cwd: job.cwd, env: cliEnvironment(job.codex_account?.home),
         detached: true
     }, job.db_path);
     const db = new Database(job.db_path);

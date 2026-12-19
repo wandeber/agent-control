@@ -9,8 +9,10 @@ import { defaultStatePath } from "./core/paths.js";
 import {
   officeDestinationSchema, type OfficeDestination, type resolveOfficeDestination,
 } from "./office-console-destinations.js";
-import type { OfficeConsoleTarget } from "./office-console-protocol.js";
+import type { MailConsoleIntent, OfficeConsoleTarget } from "./office-console-protocol.js";
+import { mailDestinationSchema, type MailDestination, type MailResolution } from "./office-mail-destination.js";
 import { inboxOperationSchema, inboxViewSchema, type InboxOperation, type InboxView } from "./office-inbox-protocol.js";
+import { widgetOperationSchema, widgetResultSchema, type WidgetOperation, type WidgetResult } from "./office-widget-protocol.js";
 import {
   discoverWindowsOfficeConsoles, listenWindowsOfficeConsole, windowsOfficeClientOptions, type WindowsOfficeEndpoint,
 } from "./office-console-windows-ipc.js";
@@ -19,6 +21,7 @@ export const OFFICE_CONSOLE_POLL = "/api/control/office-console/poll";
 const tabLifetime = 6_000;
 const commandLifetime = 18_000;
 const receiptWait = 4_000;
+const mailReceiptWait = 14_000;
 const maxPages = 128;
 
 const pageIdentity = z.object({ tabId: z.string().uuid(), pageId: z.string().uuid() });
@@ -27,17 +30,21 @@ const receiptSchema = z.object({
   status: z.enum(["applied", "unavailable"]),
   message: z.string().max(512).optional(),
   inbox: inboxViewSchema.optional(),
+  widget: widgetResultSchema.optional(),
 }).strict();
 export const officeConsolePollSchema = pageIdentity.extend({
   visible: z.boolean(),
   focused: z.boolean(),
   desktop: z.boolean().optional(),
   inboxViewId: z.string().uuid().nullable().optional(),
+  mailReaderId: z.string().uuid().optional(),
   receipt: receiptSchema.optional(),
 }).strict();
 
 const commandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("inbox"), operation: inboxOperationSchema }).strict(),
+  z.object({ action: z.literal("widget"), operation: widgetOperationSchema }).strict(),
+  z.object({ action: z.literal("open_mail"), destination: mailDestinationSchema }).strict(),
   z.object({ action: z.literal("navigate"), destination: officeDestinationSchema }).strict(),
   z.object({ action: z.literal("reload") }).strict(),
 ]);
@@ -50,14 +57,17 @@ type Resolution = Awaited<ReturnType<typeof resolveOfficeDestination>>;
 type BrowserCommand = {
   id: string;
   expiresAt: number;
-} & ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" } | { action: "inbox"; operation: InboxOperation });
+} & ({ action: "navigate"; target: OfficeConsoleTarget } | { action: "reload" } | { action: "inbox"; operation: InboxOperation })
+  | ({ action: "open_mail" } & MailConsoleIntent)
+  | { id: string; expiresAt: number; action: "widget"; operation: WidgetOperation };
 type Pending = { command: BrowserCommand; pageId: string; delivered: boolean; receipt?: Receipt };
 type LivePage = Page & { visible: boolean; focused: boolean; desktop: boolean; expiresAt: number };
 
 export type OfficeConsoleDispatchResult =
-  | { status: "applied" | "unavailable" | "queued"; commandId: string; message?: string; inbox?: InboxView; console?: "desktop" | "browser" }
+  | { status: "applied" | "unavailable" | "queued"; commandId: string; message?: string; inbox?: InboxView; widget?: WidgetResult; console?: "desktop" | "browser" }
   | { status: "no_console" | "ambiguous_console" | "busy" | "broker_unavailable"; message: string }
-  | Exclude<Resolution, { target: OfficeConsoleTarget }>;
+  | Exclude<Resolution, { target: OfficeConsoleTarget }>
+  | Exclude<MailResolution, { target: MailConsoleIntent["target"] }>;
 
 const missing = (): OfficeConsoleDispatchResult => ({
   status: "no_console", message: "No visible local Agent Control console is connected. Open the console and try again.",
@@ -134,6 +144,7 @@ function discoverUnixOfficeConsoles(scope: string): UnixOfficeEndpoint[] {
 export async function dispatchOfficeConsoleCommand(command: Command, signal?: AbortSignal, target?: "desktop" | "browser"): Promise<OfficeConsoleDispatchResult> {
   signal?.throwIfAborted();
   const input = commandSchema.parse(command);
+  const consoleTarget = input.action === "open_mail" || input.action === "widget" ? "desktop" : target;
   let entries: OfficeEndpoint[];
   try {
     const scope = stateScope();
@@ -150,7 +161,7 @@ export async function dispatchOfficeConsoleCommand(command: Command, signal?: Ab
       const pages = await rpc(endpoint, "/consoles", boundedSignal(1_000)) as (Page & { focused: boolean; desktop?: boolean })[];
       // Older local servers only advertise browser tabs. Never fall back to another
       // console type when the operator explicitly names the desktop or the browser.
-      return pages.filter(page => !target || (page.desktop ? "desktop" : "browser") === target)
+      return pages.filter(page => !consoleTarget || (page.desktop ? "desktop" : "browser") === consoleTarget)
         .map(page => ({ endpoint, ...page }));
     } catch (error) {
       // A killed process may leave a registry entry. Random per-server names are never reused.
@@ -176,7 +187,8 @@ export async function dispatchOfficeConsoleCommand(command: Command, signal?: Ab
   };
   const { endpoint, tabId, pageId } = eligible[0]!;
   try {
-    return await rpc(endpoint, "/command", boundedSignal(14_000), { tabId, pageId, command: input }) as OfficeConsoleDispatchResult;
+    return await rpc(endpoint, "/command", boundedSignal(input.action === "open_mail" ? 30_000 : 14_000),
+      { tabId, pageId, command: input }) as OfficeConsoleDispatchResult;
   } catch {
     signal?.throwIfAborted();
     return unavailable();
@@ -202,7 +214,8 @@ export class OfficeConsoleBroker {
 
   constructor(private readonly resolveDestination: (input: OfficeDestination) => Promise<Resolution>,
     private readonly desktopServer = false,
-    private readonly isPending?: (operation: Exclude<InboxOperation, { op: "view" }>) => boolean) {}
+    private readonly isPending?: (operation: Exclude<InboxOperation, { op: "view" }>) => boolean,
+    private readonly resolveMail?: (input: MailDestination) => Promise<MailResolution>) {}
 
   async start() {
     try {
@@ -249,7 +262,16 @@ export class OfficeConsoleBroker {
       pending.receipt = pending.command.action === "inbox" && input.receipt.status === "applied" &&
         (!input.receipt.inbox || input.inboxViewId !== input.receipt.inbox.view_id)
         ? { id: input.receipt.id, status: "unavailable", message: "The inbox changed before confirmation. Inspect inbox_view again." }
+        : pending.command.action === "open_mail" && input.receipt.status === "applied" && input.mailReaderId !== pending.command.id
+        ? { id: input.receipt.id, status: "unavailable", message: "The Mail reader changed before the desktop confirmed the message." }
         : input.receipt;
+      if (pending.command.action === "widget" && input.receipt.status === "applied") {
+        const operation = pending.command.operation, result = input.receipt.widget;
+        if (result?.widget !== operation.widget || result.operation !== operation.operation
+          || (operation.operation === "mark_seen" && (result.operation !== "mark_seen" || result.message_id !== operation.message_id))) {
+          pending.receipt = { id: input.receipt.id, status: "unavailable", message: "The desktop did not confirm the requested widget action." };
+        }
+      }
       this.pending.delete(input.tabId);
       if (reload && !samePage) this.pages.delete(pageKey({ tabId: input.tabId, pageId: previousPage }));
       return {};
@@ -286,6 +308,8 @@ export class OfficeConsoleBroker {
     const { tabId, pageId, command } = dispatchSchema.parse(await parseBody(incoming));
     const key = pageKey({ tabId, pageId });
     if (!this.pages.get(key)?.visible) return missing();
+    if ((command.action === "open_mail" || command.action === "widget") && !this.pages.get(key)?.desktop) return missing();
+    if (command.action === "open_mail" && !this.resolveMail) return missing();
     if (this.pending.has(tabId) || this.resolving.has(tabId)) return {
       status: "busy", message: "The selected console already has a command in progress.",
     } satisfies OfficeConsoleDispatchResult;
@@ -293,19 +317,24 @@ export class OfficeConsoleBroker {
     try {
       const destination = command.action === "navigate" ? await this.resolveDestination(command.destination) : undefined;
       if (destination && !("target" in destination)) return destination;
+      const mail = command.action === "open_mail" ? await this.resolveMail!(command.destination) : undefined;
+      if (mail && !("target" in mail)) return mail;
       signal.throwIfAborted();
       this.prune(Date.now());
       if (!this.pages.get(key)?.visible) return missing();
       const id = randomUUID();
-      // Voice actions belong to the current view only. Never leave them queued
-      // to play or change a selection when a suspended window wakes later.
-      const expiresAt = Date.now() + (command.action === "inbox" ? receiptWait : commandLifetime);
+      // Do not play, select or display private Mail content after a suspended window wakes.
+      const confirmationWait = mail ? mailReceiptWait : receiptWait;
+      const needsConfirmation = command.action === "inbox" || command.action === "widget" || !!mail;
+      const expiresAt = Date.now() + (needsConfirmation ? confirmationWait : commandLifetime);
       const browserCommand: BrowserCommand = destination
         ? { id, expiresAt, action: "navigate", target: destination.target }
-        : command.action === "inbox" ? { id, expiresAt, ...command } : { id, expiresAt, action: "reload" };
+        : mail ? { id, expiresAt, action: "open_mail", target: mail.target }
+        : command.action === "inbox" || command.action === "widget" ? { id, expiresAt, ...command }
+        : { id, expiresAt, action: "reload" };
       const pending: Pending = { command: browserCommand, delivered: false, pageId };
       this.pending.set(tabId, pending);
-      const waitUntil = Date.now() + receiptWait;
+      const waitUntil = Date.now() + confirmationWait;
       try {
         while (!pending.receipt && Date.now() < waitUntil) await delay(50, undefined, { signal });
       } catch (error) {
@@ -314,13 +343,17 @@ export class OfficeConsoleBroker {
       }
       if (pending.receipt) return {
         status: pending.receipt.status, commandId: id, message: pending.receipt.message,
-        ...(command.action === "inbox" && {
+        ...((command.action === "inbox" || mail) && {
           inbox: pending.receipt.inbox, console: this.pages.get(key)?.desktop ? "desktop" as const : "browser" as const
         }),
+        ...(command.action === "widget" && { widget: pending.receipt.widget, console: "desktop" as const }),
       } satisfies OfficeConsoleDispatchResult;
-      if (command.action === "inbox") {
+      if (needsConfirmation) {
         if (this.pending.get(tabId) === pending) this.pending.delete(tabId);
-        return { status: "unavailable", commandId: id, message: "No visible confirmation. Check inbox_view before retrying." };
+        return { status: "unavailable", commandId: id, message: mail
+          ? "The desktop did not confirm that the Mail reader displayed the message."
+          : command.action === "widget" ? "The desktop did not confirm the widget action. Inspect its pending items before retrying."
+          : "No visible confirmation. Check inbox_view before retrying." };
       }
       return {
         status: "queued", commandId: id, message: "The command is queued. The console has not confirmed that it applied it.",

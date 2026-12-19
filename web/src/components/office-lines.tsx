@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { officeAnchor } from "./office-exchanges";
+import { officeCoordinates } from "@/lib/office-coordinates";
 import type { ThreadSummary } from "@/lib/office";
 
 type Point = { x:number; y:number; left:number; right:number; top:number };
@@ -43,14 +44,14 @@ export function OfficeLines({floor,threads,recent,label,onOpen}:Props) {
     const routes = [...shared,...calls];
     let frame = 0;
     const draw = () => {
-      const area = grid.getBoundingClientRect();
+      const local = officeCoordinates(grid);
       const rooms = new Map(Array.from(grid.querySelectorAll<HTMLElement>("[data-department]"), room => [room.dataset.department, room]));
       const anchor = (department:string,member?:string):Point|undefined => {
         const room = rooms.get(department);
         const tile = room?.getBoundingClientRect();
         const point = room && officeAnchor(room, member)?.getBoundingClientRect();
-        if (tile && point) return { x:point.left-area.left+point.width/2, y:point.top-area.top+point.height/2,
-          left:tile.left-area.left, right:tile.right-area.left, top:tile.top };
+        if (tile && point) return { x:local.x(point.left + point.width / 2), y:local.y(point.top + point.height / 2),
+          left:local.x(tile.left), right:local.x(tile.right), top:local.y(tile.top) };
       };
       setLines(routes.flatMap((post,i) => {
         const a = anchor(post.from,post.recipientId ? post.definitionId : undefined);
@@ -69,6 +70,9 @@ export function OfficeLines({floor,threads,recent,label,onOpen}:Props) {
     grid.querySelectorAll("[data-department],[data-office-router]").forEach(node => observer.observe(node));
     // Adding the traveler can happen after layout, without resizing its room.
     const moves = new MutationObserver(draw);
+    // Moving a widget can rearrange same-size rooms without a resize event.
+    const layout = grid.querySelector("[data-widget-view=offices]");
+    if (layout) moves.observe(layout, { attributeFilter: ["data-office-layout"] });
     if (calls.length) grid.querySelectorAll("[data-department]").forEach(node => moves.observe(node,{childList:true,subtree:true}));
     return () => { observer.disconnect(); moves.disconnect(); cancelAnimationFrame(frame); };
   },[floor,threads,recent]);

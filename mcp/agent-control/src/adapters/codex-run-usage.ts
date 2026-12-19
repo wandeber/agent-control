@@ -34,19 +34,19 @@ function samplesFrom(path: string): Sample[] {
 }
 
 /** Measured deltas inside the run window, independent of the currently active rollout. */
-export function codexRunUsage(threadId: string, start: string, end: string | null, baselinePath?: string): AgentUsageObservation | null {
-  return codexRunUsageWithEvidence(threadId, start, end, baselinePath)?.usage ?? null;
+export function codexRunUsage(threadId: string, start: string, end: string | null, baselinePath?: string, home?: string): AgentUsageObservation | null {
+  return codexRunUsageWithEvidence(threadId, start, end, baselinePath, home)?.usage ?? null;
 }
 
 export interface UsageEvidence { at: number; key: string }
 const fingerprint = (sample: Sample) => JSON.stringify([Date.parse(sample.at), sample.model, sample.counts]);
 
 /** Private record fingerprints let persistence detect missing segments, even in a truncated file. */
-export function codexRunUsageWithEvidence(threadId: string, start: string, end: string | null, baselinePath?: string): { usage: AgentUsageObservation; evidence: UsageEvidence[] } | null {
+export function codexRunUsageWithEvidence(threadId: string, start: string, end: string | null, baselinePath?: string, home?: string): { usage: AgentUsageObservation; evidence: UsageEvidence[] } | null {
   const from = Date.parse(start), until = end === null ? Infinity : Date.parse(end);
   if (!Number.isFinite(from) || Number.isNaN(until) || until < from) return null;
   const unique = new Map<string, Sample>();
-  for (const path of codexUsagePaths(threadId, baselinePath)) {
+  for (const path of codexUsagePaths(threadId, baselinePath, home)) {
     for (const sample of samplesFrom(path)) {
       if (Date.parse(sample.at) > until) continue;
       // Resumed files can contain copied history. Identical native records count once.

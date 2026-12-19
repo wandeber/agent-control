@@ -8,6 +8,7 @@ on:
       - desktop/**
       - web/**
       - mcp/agent-control/**
+      - relay/**
       - agents/**
       - flows/**
       - skills/agent-office/**
@@ -71,6 +72,15 @@ jobs:
       - run: pnpm --dir mcp/agent-control install --frozen-lockfile
       - run: pnpm --dir web install --frozen-lockfile
       - run: pnpm --dir desktop install --frozen-lockfile
+      - name: Check the bundled personal relay offline
+        if: runner.os == 'macOS'
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          pnpm --dir relay install --frozen-lockfile
+          pnpm --dir relay test
+          pnpm --dir relay check
+          pnpm --dir mcp/agent-control test tests/personal-relay.test.ts --maxWorkers=1 --minWorkers=1
       - run: pnpm --dir mcp/agent-control test tests/windows-runtime.test.ts tests/office-console-broker.test.ts --maxWorkers=1 --minWorkers=1
       - run: pnpm --dir web test
       - run: pnpm --dir desktop build

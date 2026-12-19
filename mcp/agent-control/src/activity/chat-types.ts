@@ -22,6 +22,7 @@ export interface ChatProject { directory: string; id: string; name: string }
 export interface ChatReceipt { id: string; agentId?: string; queued?: boolean; projectId?: string }
 export type ChatTarget = { id: string } | { agentId: string } | {
   harness: ChatHarness;
+  codexAccount?: string;
   directory: string;
   title?: string;
   sandbox?: "read_only" | "workspace";

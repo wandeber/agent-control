@@ -1,0 +1,4 @@
+interface:
+  display_name: "Personal relay"
+  short_description: "Set up private live updates on your own Cloudflare"
+  default_prompt: "Use $personal-relay to connect my desktop to the notification Worker in my own Cloudflare account."

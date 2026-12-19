@@ -1,11 +1,12 @@
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import { collectCodexQuota, collectConnectedProviderQuotas, collectQuotaMeters } from "../src/usage/quotas.js";
+import { collectNativeCodexQuotas, collectCodexQuota, collectConnectedProviderQuotas, collectQuotaMeters } from "../src/usage/quotas.js";
+import { groupCodexQuotaReadings, type CodexQuotaReading } from "../src/usage/codex-quota-accounts.js";
 
 const reset = "2026-12-17T00:00:00.000Z";
 const resetMs = Date.parse(reset);
@@ -14,6 +15,9 @@ function isolateHome() {
   // Keep the full socket path within the Unix socket address length limit.
   const home = mkdtempSync("/tmp/acq-");
   vi.stubEnv("HOME", home);
+  vi.stubEnv("CODEX_HOME", undefined);
+  vi.stubEnv("AGENT_CONTROL_HOME", join(home, "control"));
+  vi.stubEnv("AGENT_CONTROL_CODEX_CLI_BIN", join(home, "no-cli-fixture"));
   return home;
 }
 
@@ -122,6 +126,84 @@ it.skipIf(process.platform === "win32").each([
   }
 });
 
+it.runIf(process.platform !== "win32")("reads the default, environment, and arbitrary configured profiles without returning their homes or emails", async () => {
+  const home = isolateHome();
+  const personal = join(home, ".codex");
+  const configured = join(home, "profile-site-42");
+  const environment = join(home, "environment-profile");
+  const duplicate = join(home, "profile-alias");
+  const command = join(home, "codex-fixture");
+  for (const dir of [personal, configured, environment, join(home, "control")]) mkdirSync(dir);
+  symlinkSync(configured, duplicate);
+  writeFileSync(join(home, "control", "codex-cli-profiles.json"), JSON.stringify({ version: 1, profiles: [
+    { id: "site-42", label: "Site 42", home: configured }, { id: "alias", label: "Duplicate", home: duplicate }
+  ] }));
+  writeFileSync(command, `#!${process.execPath}
+const readline = require("node:readline");
+const profile = require("node:path").basename(process.env.CODEX_HOME);
+const configured = profile === "profile-site-42";
+const percent = profile === "environment-profile" ? 81 : configured ? 23 : 0;
+if (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) process.exit(1);
+readline.createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line);
+  if (id == null) return;
+  const results = {
+    initialize: {},
+    "account/read": params?.refreshToken === false ? { account: { type: "chatgpt", planType: configured ? "team" : "pro", email: "private@example.test" } } : {},
+    "account/rateLimits/read": { rateLimits: { primary: { usedPercent: percent, windowDurationMins: 300, resetsAt: ${resetMs / 1000} } } }
+  };
+  if (!Object.hasOwn(results, method)) process.exit(1);
+  console.log(JSON.stringify({ id, result: results[method] }));
+});
+`, { mode: 0o700 });
+  vi.stubEnv("AGENT_CONTROL_CODEX_CLI_BIN", command);
+  vi.stubEnv("CODEX_HOME", environment);
+  vi.stubEnv("OPENAI_API_KEY", "inherited-test-credential");
+  try {
+    const meters = (await collectNativeCodexQuotas()).filter(meter => meter.harness === "codex-cli");
+    expect(meters).toMatchObject([
+      { id: "codex-cli:site-42", harness: "codex-cli", accountLabel: "Site 42", plan: "Team", status: "available", windows: [{ percent: 23 }] },
+      { id: "codex-cli:environment", harness: "codex-cli", accountLabel: "p•••@example.test", plan: "Pro", status: "available", windows: [{ percent: 81 }] },
+      { id: "codex-cli:default", harness: "codex-cli", accountLabel: "p•••@example.test", plan: "Pro", status: "available", windows: [{ percent: 0 }] }
+    ]);
+    const result = JSON.stringify(meters);
+    for (const value of [home, "private@example.test", "inherited-test-credential"]) expect(result).not.toContain(value);
+    vi.stubEnv("AGENT_CONTROL_DESKTOP_CLI_HOME", environment);
+    vi.stubEnv("CODEX_HOME", personal);
+    const desktopCliMeters = (await collectNativeCodexQuotas()).filter(meter => meter.harness === "codex-cli");
+    expect(desktopCliMeters).toEqual(meters);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+it("keeps the most restrictive comparable quota, includes other available windows, and preserves distinct owners or resets", () => {
+  const owner = { origin: "https://example.test", workspace: "workspace-id", plan: "pro", email: "private@example.test" };
+  const desktopWindow = { label: "Weekly", unit: "%", percent: 60, percentKind: "remaining", resetsAt: reset } as const;
+  const reading = (id: string, harness: "codex" | "codex-cli", windows: NonNullable<CodexQuotaReading["windows"]>): CodexQuotaReading => ({
+    owner, windows, meter: { id, harness, source: harness, provider: "openai", status: windows.length ? "available" : "unavailable",
+      windows: windows.map(item => item.window) }
+  });
+  const desktop = reading("desktop", "codex", [{ window: desktopWindow, comparisonKey: "weekly-a" }]);
+  const cli = reading("cli", "codex-cli", [
+    { window: { ...desktopWindow, percent: 75, percentKind: "used" }, comparisonKey: "weekly-a" },
+    { window: { ...desktopWindow, percent: 1, resetsAt: "2026-12-24T00:00:00.000Z" }, comparisonKey: "weekly-b" },
+    { window: { ...desktopWindow, label: "5-hour" }, comparisonKey: "five-hour" }
+  ]);
+  const empty = { ...reading("offline", "codex-cli", []), configuredLabel: "My allowance" };
+  const other = { ...cli, owner: { ...owner, workspace: "other-workspace" }, meter: { ...cli.meter, id: "other" } };
+  const [grouped, separate] = groupCodexQuotaReadings([desktop, cli, empty, other]);
+  expect(grouped).toMatchObject({ accountLabel: "My allowance", status: "available", sources: [
+    { harness: "codex", status: "available" }, { harness: "codex-cli", status: "available" }, { harness: "codex-cli", status: "unavailable" }
+  ], windows: [
+    { percent: 75, percentKind: "used", resetsAt: reset }, { percent: 1, resetsAt: "2026-12-24T00:00:00.000Z" }, { label: "5-hour" }
+  ] });
+  expect(separate.id).toBe("other");
+  expect(JSON.stringify(grouped)).not.toMatch(/private@example\.test|workspace-id/);
+  const sharedWorkspace = { ...owner, plan: "team" };
+  expect(groupCodexQuotaReadings([{ ...desktop, owner: sharedWorkspace }, { ...cli, owner: sharedWorkspace }])).toHaveLength(2);
+  expect(groupCodexQuotaReadings([{ ...desktop, owner: { ...owner, user: "user-a" } },
+    { ...cli, owner: { ...owner, user: "user-b" } }])).toHaveLength(2);
+});
+
 it.runIf(process.platform !== "win32")("reports a disconnected socket and a signed-out workspace without counters", async () => {
   const home = isolateHome();
   const goServer = await serveGoQuota(null);
@@ -140,6 +222,9 @@ it("reads the active OpenChamber providers, preserving partial fields without mi
   const go = "opencode-go";
   const server = await serveQuotas({
     "/api/quota/providers": { providers: [copilot, go, "github-copilot-addon", copilot, "codex", "claude"] },
+    "/api/quota/accounts/usage?providers=codex,github-copilot,opencode-go,claude": { accounts: [
+      { providerId: copilot, integrationId: copilot, id: "private-copilot-id", label: "Example login", status: "unsupported", reading: null }
+    ] },
     "/api/quota/github-copilot": {
       providerId: copilot, ok: true, configured: true, planLabel: "Copilot Business",
       usage: { windows: { premium_interactions: { usedPercent: null, remainingPercent: null, creditsUsed: 39.5, resetAt: resetMs } } }
@@ -174,7 +259,8 @@ it("reads the active OpenChamber providers, preserving partial fields without mi
           { label: "Monthly", percent: 0, percentKind: "remaining", resetsAt: reset }
         ] },
       { provider: copilot, source: "OpenChamber GET /api/quota/github-copilot", accountLabel: "Active OpenChamber connection",
-        plan: "Business", status: "partial", windows: [{ label: "AI Credits", unit: "AI credits", used: 39.5, resetsAt: reset }] },
+        plan: "Business", status: "partial", windows: [{ label: "AI Credits", unit: "AI credits", used: 39.5, resetsAt: reset }],
+        unattributedAccounts: [{ label: "Example login", note: expect.stringContaining("does not have a current quota reading") }] },
       { provider: "claude", providerLabel: "Claude", status: "available", windows: [
         { label: "5-hour", unit: "%", percent: 12, percentKind: "used", resetsAt: reset }
       ] }
@@ -183,6 +269,30 @@ it("reads the active OpenChamber providers, preserving partial fields without mi
     expect(visible[1].windows[0]).not.toHaveProperty("percent");
     expect(visible[1].windows[0]).not.toHaveProperty("limit");
     expect(JSON.stringify(visible)).not.toContain("private");
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it("keeps separately metered Copilot logins as distinct account readings", async () => {
+  const provider = "github-copilot";
+  const account = (label: string, creditsUsed: number) => ({
+    providerId: provider, integrationId: provider, id: label, label, status: "fresh",
+    reading: { usage: { windows: { premium_interactions: { creditsUsed, resetAt: reset } } } }
+  });
+  const server = await serveQuotas({
+    "/api/quota/providers": { providers: [provider] },
+    "/api/quota/accounts/usage?providers=codex,github-copilot,opencode-go": { accounts: [account("Studio A", 12), account("Studio B", 27)] },
+    "/api/quota/github-copilot": { providerId: provider, configured: true, ok: true,
+      usage: { windows: { premium_interactions: { creditsUsed: 12, resetAt: reset } } } }
+  });
+  try {
+    const meters = (await collectConnectedProviderQuotas()).filter(meter => meter.provider === provider);
+    expect(meters).toMatchObject([
+      { accountLabel: "Studio A", windows: [{ used: 12 }] },
+      { accountLabel: "Studio B", windows: [{ used: 27 }] },
+    ]);
+    expect(meters.map(meter => meter.unattributedAccounts)).toEqual([undefined, undefined]);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
@@ -213,7 +323,40 @@ it("keeps a catalog outage unavailable instead of using a different Console work
   try {
     const [go] = await collectConnectedProviderQuotas();
     expect(go).toMatchObject({ provider: "opencode-go", source: "OpenChamber GET /api/quota/opencode-go", status: "unavailable", windows: [] });
-    expect(paths).toEqual(["/api/quota/providers"]);
+    expect(paths).toContain("/api/quota/providers");
+    expect(paths).not.toContain("/api/experimental/usage/limits");
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it("keeps the saved OpenChamber Codex accounts distinct from the local Codex quota", async () => {
+  const paths: string[] = [];
+  const server = await serveQuotas({
+    "/api/quota/providers": { providers: ["codex", "github-copilot", "claude"] },
+    "/api/quota/accounts/usage?providers=codex,github-copilot,opencode-go,claude": { accounts: [
+      { providerId: "codex", integrationId: "openai", id: "private-a", label: "Studio", status: "fresh",
+        reading: { usage: { windows: { weekly: { remainingPercent: 75, resetAt: reset } } } } },
+      { providerId: "codex", integrationId: "openai", id: "private-b", label: "private@example.test", status: "unsupported", reading: null },
+      { providerId: "claude", integrationId: "anthropic", id: "private-c", label: "Workshop", status: "fresh",
+        reading: { usage: { windows: { weekly: { remainingPercent: 37, resetAt: reset } } } } }
+    ] },
+    "/api/quota/github-copilot": { providerId: "github-copilot", configured: true, ok: true,
+      usage: { windows: { premium_interactions: { valueLabel: "Unlimited" } } } },
+    "/api/quota/codex": { providerId: "codex", configured: true, ok: true, usage: { windows: {} } }
+  }, path => paths.push(path));
+  try {
+    const meters = await collectConnectedProviderQuotas();
+    const codex = meters.filter(meter => meter.provider === "openai");
+    expect(codex).toMatchObject([
+      { harness: "openchamber", accountLabel: "Studio", status: "available", windows: [{ label: "Weekly", percent: 75 }] },
+      { harness: "openchamber", accountLabel: "Account 2", status: "unavailable", windows: [] }
+    ]);
+    expect(codex[0].id).not.toEqual(codex[1].id);
+    expect(JSON.stringify(codex)).not.toContain("private");
+    expect(paths).not.toContain("/api/quota/codex");
+    expect(meters.find(meter => meter.provider === "github-copilot")?.windows).toMatchObject([{ unlimited: true }]);
+    expect(meters.find(meter => meter.provider === "claude")).toMatchObject({ accountLabel: "Workshop", windows: [{ percent: 37 }] });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { ControllerError } from "../core/errors.js";
@@ -10,6 +10,35 @@ export function hasRolloutWriter(path: string): boolean {
   if (process.platform === "win32") return true; // Writer ownership is unknown. Do not start a second writer.
   try { return run("lsof", ["-nP", "-Fa", "--", path]).split("\n").some(row => /^a[wu]$/.test(row)); }
   catch (error) { return (error as { status?: number }).status !== 1; }
+}
+
+let writerSample: { paths: Set<string>; expiresAt: number } | undefined;
+let readingWriters = false;
+
+/** A missing or failed inspection is never positive evidence of a live turn. */
+export function hasConfirmedCodexWriter(path: string): boolean {
+  if (process.platform === "win32") return false;
+  const now = Date.now();
+  if ((!writerSample || now >= writerSample.expiresAt - 3000) && !readingWriters) {
+    readingWriters = true;
+    execFile("lsof", ["-nP", "-c", "codex", "-Fpcfan"], {
+      encoding: "utf8", timeout: 1500, maxBuffer: 2 * 1024 * 1024,
+    }, (error, entries) => {
+      const paths = new Set<string>();
+      let codex = false, writable = false;
+      for (const entry of error ? [] : entries.split("\n")) {
+        if (entry[0] === "p") codex = writable = false;
+        if (entry[0] === "c") codex = entry === "ccodex";
+        if (entry[0] === "f") writable = false;
+        if (entry[0] === "a") writable = entry === "aw" || entry === "au";
+        if (codex && writable && entry[0] === "n" && entry.endsWith(".jsonl")) paths.add(entry.slice(1));
+      }
+      writerSample = { paths, expiresAt: Date.now() + 10_000 };
+      readingWriters = false;
+    });
+  }
+  if (!writerSample || now > writerSample.expiresAt) return false;
+  try { return writerSample.paths.has(realpathSync(path)); } catch { return false; }
 }
 
 /** A PID alone is never authority: require the exclusive writable rollout FD and exec identity. */

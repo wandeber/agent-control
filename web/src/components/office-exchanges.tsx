@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ThreadSummary } from "@/lib/office";
+import { officeCoordinates } from "@/lib/office-coordinates";
 
 export interface Exchange extends ThreadSummary {
   token: string;
@@ -121,13 +122,13 @@ function Plane({ exchange, floor }: { exchange: Exchange; floor: RefObject<HTMLD
       }
       frame = requestAnimationFrame(draw);
       if (t <= 0) return;
-      const bounds = grid.getBoundingClientRect();
+      const local = officeCoordinates(grid);
       const sender = officeAnchor(from, exchange.definitionId)?.getBoundingClientRect();
       const recipient = officeAnchor(to, exchange.recipientId)?.getBoundingClientRect();
       if (!sender || !recipient) { ink.style.opacity = paper.style.opacity = "0"; return; }
       const side = recipient.left >= sender.left ? 1 : -1;
-      const a = { x: sender.left + sender.width * (.5 + .21 * side) - bounds.left, y: sender.top + sender.height * .55 - bounds.top };
-      const b = { x: recipient.left + recipient.width * (.5 - .19 * side) - bounds.left, y: recipient.top + recipient.height * .45 - bounds.top };
+      const a = { x: local.x(sender.left + sender.width * (.5 + .21 * side)), y: local.y(sender.top + sender.height * .55) };
+      const b = { x: local.x(recipient.left + recipient.width * (.5 - .19 * side)), y: local.y(recipient.top + recipient.height * .45) };
       const lift = Math.min(190, Math.max(50, Math.min(a.y, b.y) - 25), Math.hypot(a.x - b.x, a.y - b.y) * .32);
       const position = (progress: number) => arc(a, b, lift, progress);
       const p = position(t);

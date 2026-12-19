@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "agent-control-personal-relay",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-08",
+  "no_bundle": true,
+  "find_additional_modules": false,
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "secrets": { "required": ["RELAY_KEY"] },
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY", "class_name": "PersonalRelay" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PersonalRelay"] }]
+}

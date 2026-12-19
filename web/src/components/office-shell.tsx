@@ -2,12 +2,13 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ArrowRight, Building, Building2, ChartNoAxesColumn, Check, ChevronDown, CircleStop, CopyPlus, Crown, Folder,
-  History, Menu, MessagesSquare, Network, Pencil, MessageCircle, Plus, Radio, SquarePen, SendHorizontal, Users, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+  History, LayoutGrid, Menu, MessagesSquare, Network, Pencil, MessageCircle, Plus, Radio, SquarePen, SendHorizontal, Users, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { fetchAgentDefinitions, questionInboxQueryKey } from "@/lib/api";
 import { activityTree, conversationKey, elapsed, stateNames, type ActivityBranch, type ActivityDelivery, type ActivityItem } from "@/lib/activity";
 import { activityProjectId, commonCompanyId, commonOffice, copyCompany, departmentSignal, deskPauseMs, newDepartment, office, officePose, projectFolderName, type Assignment, type Company, type CompanyDraft,
   type Channel, type Department, type OfficeProject, type ThreadSummary, type OfficeState } from "@/lib/office";
+import { isNativeCodexQuota } from "@/lib/office-quota";
 import { MenuButton } from "./menu-button";
 import { NewChat } from "./conversation";
 import type { ChatReceipt } from "@/lib/chat";
@@ -25,8 +26,11 @@ import { OfficeLines } from "./office-lines";
 import { AssignDialog, CompanyEditor, OfficeDialog } from "./office-forms";
 import { useOfficePresence } from "./office-presence";
 import { OfficeScene, type SceneMember } from "./office-scene";
-import { OfficeUsage, OfficeUsageBillboard, type OfficeUsageSelection } from "./office-usage";
+import { OfficeUsage, OfficeUsageBillboard, useOfficeQuota, type OfficeUsageSelection } from "./office-usage";
 import { OfficeAttention } from "./office-attention";
+import { TeamsRoomPreview } from "./teams-room";
+import type { OfficeWidget, OfficeWidgetLayout } from "./office-widgets";
+import type { TeamsRoomState } from "@/lib/teams-room";
 import type { BrowserOfficeControl } from "./browser-office-control";
 
 type ConversationModal = { kind:"generalChats" } | { kind:"agentChat"; item: ActivityItem } | ({ kind:"channels" } & Channel);
@@ -55,6 +59,8 @@ type DesktopOffice = {
   openChat: (target: DesktopConversation) => void;
   recordChat: (target: DesktopConversation) => void;
   openOffice: () => void;
+  openTeams: () => void;
+  teams: TeamsRoomState;
 };
 
 function CompanyIcon({ id, size = 20 }: { id?: string; size?: number }) {
@@ -101,15 +107,16 @@ function officeTheme(name:string) {
 
 const departmentKey = (department: Department) => department.id;
 
-function Rooms({ departments, created, children }: {
+function Rooms({ departments, created, renderRoom, children }: {
   departments: Department[];
   created: boolean;
-  children: (department: Department, enter: boolean, onEmpty?: () => void) => ReactNode;
+  renderRoom: (department: Department, enter: boolean, onEmpty?: () => void) => ReactNode;
+  children: (rooms: ReactNode[]) => ReactNode;
 }) {
   const [mounted, setMounted] = useState(created);
   const { visible, ids, dismiss } = useOfficePresence(departments, departmentKey);
   useEffect(() => setMounted(true), []);
-  return visible.map(d => children(d, mounted, ids.has(d.id) ? undefined : () => dismiss(d.id)));
+  return children(visible.map(d => renderRoom(d, mounted, ids.has(d.id) ? undefined : () => dismiss(d.id))));
 }
 
 function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data, names, models, appearances, branches, roots, open, openAgentChat, show, onUsage, now, recentPosts, offline, showChannel, deliveries, pauseVisits}: {
@@ -149,6 +156,7 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
     const dialogue = post && (outgoing ? (target || channelName(data.company,post.to)) : post.author);
     return {definitionId,name:names.get(definitionId) ?? seat?.name ?? "Missing agent",state,lead:definitionId === d.leadId,
       conversationId:branch?.item.id,
+      tasks:offline ? undefined : branch?.item.tasks,
       model:branch?.item.model || models.get(definitionId),
       goalActive:!offline && branch?.item.goalActive,
       voiceActive:!offline && branch?.item.voiceActive,
@@ -177,6 +185,7 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
       const resting = ["completed","failed","stopped"].includes(item.state) && now - item.updatedAt > deskPauseMs;
       members.push({definitionId:"subagent/" + conversationKey(item), name:item.name, model:item.model, state:offline ? "unknown" : resting ? "idle" : item.state,
         conversationId:item.id,
+        tasks:offline ? undefined : item.tasks,
         goalActive:!offline && item.goalActive,
         voiceActive:!offline && item.voiceActive,
         questionPending:!offline && item.questionPending,
@@ -193,7 +202,7 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
     if (!active && !item.voiceActive && !item.questionPending && age > 10 * 60_000) continue;
     const key = "guest/" + (item.agentId ?? item.id);
     visitors.set(key,item);
-    members.push({definitionId:key, conversationId:item.id, name:item.name, model:item.model, state:offline ? "unknown" :
+    members.push({definitionId:key, conversationId:item.id, tasks:offline ? undefined : item.tasks, name:item.name, model:item.model, state:offline ? "unknown" :
       !active && age > deskPauseMs ? "idle" : item.state, goalActive:!offline && item.goalActive,
       voiceActive:!offline && item.voiceActive, questionPending:!offline && item.questionPending,
       session:{source:item.source,project:item.project}});
@@ -245,8 +254,8 @@ function Room({onEnter, enterOnMount, helpersReady, onEmpty, department:d, data,
   </article>;
 }
 
-export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
-  onOpenConversation:()=>void; navigation:ReactNode; browser?:BrowserOfficeControl; desktop?:DesktopOffice;
+export function OfficeShell({onOpenConversation,navigation,browser,desktop,widgets=[]}:{
+  onOpenConversation:()=>void; navigation:ReactNode; browser?:BrowserOfficeControl; desktop?:DesktopOffice; widgets?:OfficeWidget[];
 }) {
   const desktopChat = desktop?.chat;
   const detached = desktop?.mode === "chat";
@@ -266,6 +275,8 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
   const [modal, setModal] = useState<Modal>();
   const [usageSelection,setUsageSelection] = useState<OfficeUsageSelection>();
   const [connections,setConnections] = useState(false);
+  const [editingWidgets, setEditingWidgets] = useState(false);
+  const widgetEditorId = useId();
   const [chat,open] = useState<string>();
   const [started, setStarted] = useState<ChatReceipt>();
   useEffect(() => {
@@ -380,6 +391,13 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
   },[activity.data, activity.isError, common, data?.sessions, data?.jobs, id]);
   const generalSessions = useMemo(() => shared?.sessions.filter(item => !project || activityProjectId(item) === project.id) ?? [],
     [shared, project]);
+  const quotaItems = useMemo(() => {
+    if (common) return outside ? activity.data?.items : generalSessions;
+    if (!visibleDepartment) return companySessions;
+    return companySessions.filter(item => item.location?.departmentId === visibleDepartment.id
+      || visibleDepartment.members.some(member => member.definitionId === item.definitionId));
+  }, [common, outside, activity.data?.items, generalSessions, companySessions, visibleDepartment]);
+  const quota = useOfficeQuota(usageScope, quotaItems, activity.data?.deliveries);
   const roots = new Set((data?.sessions ?? []).flatMap(s => branches.get(s.agentId)?.item.id ?? []));
   const arrival = started && activity.data?.items.find(i => i.id === started.id || (started.agentId && i.agentId === started.agentId));
   const focused = activity.data?.items.find(i => i.id === chat || conversationKey(i) === chat) ??
@@ -549,8 +567,9 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
     aria-keyshortcuts={outside ? "Plus" : "Minus"}>
     {outside ? <ZoomIn size={20} aria-hidden="true"/> : <ZoomOut size={20} aria-hidden="true"/>}
   </button>;
-  const usageSign = <OfficeUsageBillboard selection={usageScope} label={usageLabel}
-    onDetails={() => setUsageSelection(usageScope)}/>;
+  const usageSign = <OfficeUsageBillboard selection={usageScope} label={usageLabel} {...quota}
+    onDetails={() => setUsageSelection({ ...usageScope, limitId: quota.account?.id,
+      client: !quota.account || isNativeCodexQuota(quota.account) ? "codex" : undefined })}/>;
   const room = (d: Department, enter = false, onEmpty?: () => void) => company && data && (
     <Room key={d.id} enterOnMount={enter} helpersReady={!!(catalog.data && activity.data) || !data.sessions.length}
       onEmpty={onEmpty} department={d} data={data} names={names} models={models} appearances={appearances} branches={branches} roots={roots} open={open}
@@ -623,6 +642,15 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
   </aside>;
   const conversationDetail = focused && <ActivityDetail key={focused.agentId ?? focused.id} item={focused} onClose={() => open(undefined)}
     onRun={focused.runId && focused.agentId ? () => onRun(focused.runId!,focused.agentId!) : undefined}/>;
+  const widgetLayout: OfficeWidgetLayout | undefined = desktop?.mode === "main" && !desktopChat ? {
+    widgets: [...widgets, { id: "teams", label: "Teams", content: <TeamsRoomPreview room={desktop.teams} onOpen={desktop.openTeams}/> }],
+    editing: editingWidgets, editorId: widgetEditorId,
+  } : undefined;
+  const widgetEditButton = widgetLayout && <button type="button" title={editingWidgets ? "Finish editing layout" : "Edit layout"}
+    aria-label={editingWidgets ? "Done editing layout" : "Edit layout"} aria-controls={widgetEditorId}
+    onClick={() => setEditingWidgets(current => !current)}>
+    {editingWidgets ? <Check size={20} aria-hidden="true"/> : <LayoutGrid size={20} aria-hidden="true"/>}
+  </button>;
   const usage = usageSelection && <OfficeUsage selection={usageSelection} sessions={activity.data?.items} onClose={() => setUsageSelection(undefined)}/>;
   return <main ref={shell} className="office-shell" data-view={outside ? "building" : "offices"} data-conversations={!!desktopChat}>
     {desktopChat ? <div className="desktop-conversations-view">
@@ -661,6 +689,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
         <span className="office-project truncate-start" title={company.repo}>{projectFolderName(company.repo)}</span>
         <div className="office-hud-tools">
           {zoomButton}
+          {widgetEditButton}
           {createChat}
           {(connections || replaying) && <button className="office-optout" aria-label="Hide connections" onClick={() => {setConnections(false);setReplay(undefined);}}>
             <Network size={20}/><span>{replaying ? "Replay" : "Connections"}</span><X size={14}/>
@@ -693,6 +722,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
             <X size={20}/><span>All projects</span>
           </button>}
           {zoomButton}
+          {widgetEditButton}
           {createChat}
         </div>}
       </>}
@@ -703,7 +733,7 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
       {!offline && (!directory.data || (common ? !activity.data : !catalog.data || !company)) && <p role="status">Opening offices…</p>}
       {common && shared && activity.data && <>
         <CommonOffice floor={shared} signals={activity.data.sources} project={project} offline={offline} appearances={appearances} outside={outside}
-          usageSign={usageSign}
+          usageSign={usageSign} widgetLayout={widgetLayout}
           deliveries={freshDeliveries} pauseVisits={!!modal || !!chat}
           enter={target => zoom(false, target)} showRoster={showRoster} open={key => {
             const item = generalSessions.find(session => conversationKey(session) === key);
@@ -715,15 +745,16 @@ export function OfficeShell({onOpenConversation,navigation,browser,desktop}:{
       </>}
       {company && data && <>
         <div className="office-building" key={company.id}>
-          {outside ? <Facade name={company.name} count={company.departments.length} sign={usageSign}>
+          {outside ? <Facade name={company.name} count={company.departments.length} sign={usageSign} widgetLayout={widgetLayout}>
             {company.departments.map(d => room(d))}
           </Facade> :
-            <OfficeFloor sign={usageSign} floor={floor}>
-              <Rooms departments={company.departments} created={createdCompany === company.id}>{room}</Rooms>
-              <PaperFlights exchanges={recent} floor={floor}/>
-              {connections && <OfficeLines floor={floor} threads={data.threads} recent={recent}
-                label={post=>channelLabel({company,names},post)} onOpen={showChannel}/>}
-            </OfficeFloor>}
+            <Rooms departments={company.departments} created={createdCompany === company.id} renderRoom={room}>
+              {rooms => <OfficeFloor sign={usageSign} floor={floor} widgetLayout={widgetLayout} overlay={<>
+                <PaperFlights exchanges={recent} floor={floor}/>
+                {connections && <OfficeLines floor={floor} threads={data.threads} recent={recent}
+                  label={post=>channelLabel({company,names},post)} onOpen={showChannel}/>}
+              </>}>{rooms}</OfficeFloor>}
+            </Rooms>}
           <div className="office-radio">
             {outside && !offline ? <LightKey/> : <span data-online={!offline}>
               <i/>{offline ? "Offline" : busy.length ? busy.length + (busy.length === 1 ? " assignment" : " assignments") : "Connected"}

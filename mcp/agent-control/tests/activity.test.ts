@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -41,7 +41,7 @@ it("combines desktop, CLI and managed children by identity without reviving aban
       insert into thread_spawn_edges values ('desktop','child')`);
     turns.exec(`create table thread_turns(thread_id, status, started_at, completed_at, rollout_ordinal);
       insert into thread_turns values ('desktop','completed',1,2,1), ('desktop','inProgress',unixepoch(),null,2),
-        ('child','interrupted',1,2,1), ('cli','inProgress',unixepoch()-3600,null,1)`);
+        ('child','interrupted',unixepoch()-40,unixepoch()-30,1), ('cli','inProgress',unixepoch()-3600,null,1)`);
     const runId = store.createRun({ title: "Test" }).run_id;
     const owner = store.createAgent({ runId, backend: "codex-thread", role: "orchestrator", title: "Owner",
       backendHandle: { thread_id: "desktop", definition_id: "configured-owner" }, status: "waiting_for_input" });
@@ -63,6 +63,129 @@ it("combines desktop, CLI and managed children by identity without reviving aban
     questions.answer(request.question_id, { color: { option_ids: [], text: "Blue" } });
     expect((await child())?.questionPending).toBeFalsy();
   } finally { index.close(); turns.close(); store.close(); }
+});
+
+it("observes configured Codex CLI homes independently and keeps the owning transcript", async () => {
+  const softec = join(home, "softec-profile");
+  const alias = join(home, "profile-alias");
+  const unavailable = join(home, "unavailable-profile");
+  const registry = join(home, "codex-cli-profiles.json");
+  const configure = (id: string, label: string) => writeFileSync(registry, JSON.stringify({ version: 1, profiles: [
+    { id, label, home: softec }, { id: "alias", home: alias }, { id: "broken", home: unavailable },
+    { id: "missing", home: join(home, "missing-profile") }
+  ] }));
+  mkdirSync(join(home, "sessions"));
+  mkdirSync(join(softec, "sessions"), { recursive: true });
+  mkdirSync(unavailable);
+  symlinkSync(softec, alias, process.platform === "win32" ? "junction" : "dir");
+  writeFileSync(join(unavailable, "state_5.sqlite"), "Corrupt SQLite fixture");
+  writeFileSync(join(softec, "auth.json"), '{"access_token":"synthetic-profile-secret"}');
+  configure("softtek", "Softec");
+
+  const thread = "01a00000-0000-7000-8000-000000000022";
+  const primaryPath = join(home, "sessions", "primary.jsonl");
+  const profilePath = join(softec, "sessions", "profile.jsonl");
+  const writeRollout = (path: string, message: string, state: "task_started" | "task_complete") => writeFileSync(path, [
+    { type: "session_meta", payload: { id: thread } },
+    { type: "event_msg", payload: { type: state, turn_id: "current" } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: message }] } }
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  writeRollout(primaryPath, "Service home transcript", "task_complete");
+  writeRollout(profilePath, "Softec transcript", "task_started");
+
+  const primary = new Database(join(home, "state_5.sqlite"));
+  const secondary = new Database(join(softec, "state_5.sqlite"));
+  const goals = new Database(join(softec, "goals_1.sqlite"));
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  try {
+    for (const index of [primary, secondary]) index.exec("create table threads(id, source, name, cwd, rollout_path, updated_at, archived, originator)");
+    primary.prepare("insert into threads values (?, 'cli', 'Local CLI', '/repo', ?, unixepoch(), 0, null)").run(thread, primaryPath);
+    secondary.prepare("insert into threads values (?, 'cli', 'External CLI', '/repo', ?, unixepoch(), 0, null)").run(thread, profilePath);
+    secondary.exec(`insert into threads values ('older','exec','Prior CLI','/repo','',unixepoch()-864000,0,'codex_exec'),
+      ('archived','cli','Archived','/repo','',unixepoch(),1,null), ('editor','vscode','Editor','/repo','',unixepoch(),0,null),
+      ('desktop-exec','exec','Desktop exec','/repo','',unixepoch(),0,'Codex Desktop')`);
+    goals.exec("create table thread_goals(thread_id, status)");
+    goals.prepare("insert into thread_goals values (?, 'active')").run(thread);
+    const monitor = new ActivityMonitor(store);
+    const active = await monitor.snapshot();
+    expect(active.sources).toMatchObject({ codex: "local", "codex-cli": "local", control: "local" });
+    expect(active.items).toHaveLength(3);
+    expect(active.items).toContainEqual(expect.objectContaining({ id: `codex:${thread}`, state: "completed", source: "codex-cli" }));
+    expect(active.items.find(item => item.id === `codex:${thread}`)?.goalActive).toBeUndefined();
+    expect(active.items).toContainEqual(expect.objectContaining({ name: "Desktop exec", source: "codex", codexProfile: "Softec" }));
+    const external = active.items.find(item => item.codexProfile === "Softec" && item.name === "External CLI")!;
+    expect(external).toMatchObject({ source: "codex-cli", state: "working", hasTranscript: true, goalActive: true });
+    expect(external.id).toMatch(new RegExp(`^codex:[a-f0-9]{32}:${thread}$`));
+    expect(JSON.stringify(active)).not.toContain(softec);
+    expect(JSON.stringify(active)).not.toMatch(/codexOwner|synthetic-profile-secret|Softec transcript/);
+    expect(monitor.messages(`codex:${thread}`).messages.map(message => message.text)).toEqual(["Service home transcript"]);
+    expect(monitor.messages(external.id).messages.map(message => message.text)).toEqual(["Softec transcript"]);
+
+    configure("renamed", "Renamed Softec");
+    const history = await monitor.snapshot(true);
+    expect(history.items).toContainEqual(expect.objectContaining({ id: external.id, codexProfile: "Renamed Softec" }));
+    expect(history.items.map(item => item.name).sort()).toEqual(["Desktop exec", "External CLI", "Local CLI", "Prior CLI"]);
+    appendFileSync(profilePath, JSON.stringify({ type: "response_item", payload: {
+      type: "function_call", name: "request_user_input", call_id: "fixture-question", arguments: JSON.stringify({
+        questions: [{ question: "Which profile?", options: [{ label: "Softec" }] }]
+      })
+    } }) + "\n");
+    const questions = await monitor.nativeQuestions(external.id);
+    expect(questions).toMatchObject([{ activityId: external.id, questions: [{ prompt: "Which profile?" }] }]);
+    expect(questions[0]?.questions[0]?.nativeId).toBeUndefined();
+    appendFileSync(profilePath, JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "current" } }) + "\n");
+    expect((await monitor.snapshot()).items.find(item => item.id === external.id)?.state).toBe("completed");
+
+    // A rollout path copied from another index cannot supply this profile's transcript.
+    secondary.prepare("update threads set rollout_path=? where id=?").run(primaryPath, thread);
+    await monitor.snapshot();
+    expect(monitor.messages(external.id).messages).toEqual([]);
+    writeFileSync(registry, '{"version":1,"profiles":[]}');
+    expect((await monitor.snapshot()).items.map(item => item.id)).toEqual([`codex:${thread}`]);
+    expect(monitor.find(external.id)).toBeUndefined();
+  } finally { goals.close(); secondary.close(); primary.close(); store.close(); }
+});
+
+it("reports an available configured CLI home when the service index is absent", async () => {
+  const external = join(home, "profile");
+  mkdirSync(external);
+  writeFileSync(join(home, "codex-cli-profiles.json"), JSON.stringify({
+    version: 1, profiles: [{ id: "external", home: external }]
+  }));
+  const index = new Database(join(external, "state_5.sqlite"));
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  try {
+    index.exec(`create table threads(id, source, cwd, rollout_path, updated_at, archived);
+      insert into threads values ('external','cli','/repo','',unixepoch(),0)`);
+    const snapshot = await new ActivityMonitor(store).snapshot();
+    expect(snapshot.sources).toMatchObject({ codex: "unavailable", "codex-cli": "local", control: "local" });
+    expect(snapshot.items).toMatchObject([{ source: "codex-cli", codexProfile: "external" }]);
+  } finally { index.close(); store.close(); }
+});
+
+it("keeps the Desktop index primary when launched from a separate CLI home", async () => {
+  const cli = join(home, "inherited-cli");
+  mkdirSync(cli);
+  vi.stubEnv("AGENT_CONTROL_DESKTOP_CLI_HOME", cli);
+  const desktop = new Database(join(home, "state_5.sqlite"));
+  const inherited = new Database(join(cli, "state_5.sqlite"));
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  try {
+    for (const index of [desktop, inherited]) {
+      index.exec("create table threads(id, source, cwd, rollout_path, updated_at, archived)");
+    }
+    desktop.exec("insert into threads values ('desktop','vscode','/repo','',unixepoch(),0)");
+    inherited.exec("insert into threads values ('cli','cli','/repo','',unixepoch(),0)");
+    const snapshot = await new ActivityMonitor(store).snapshot();
+    expect(snapshot.items).toHaveLength(2);
+    expect(snapshot.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "codex:desktop", source: "codex" }),
+      expect.objectContaining({ id: expect.stringMatching(/^codex:[a-f0-9]{32}:cli$/), source: "codex-cli", codexProfile: "CLI environment" })
+    ]));
+  } finally { inherited.close(); desktop.close(); store.close(); }
 });
 
 it("keeps a working Codex thread flagged until all current questions are answered", async () => {
@@ -99,6 +222,54 @@ it("keeps a working Codex thread flagged until all current questions are answere
     expect(answered.questionPending).toBeFalsy();
     expect(await monitor.nativeQuestions()).toEqual([]);
     expect(monitor.messages("codex:desktop").messages.map(message => message.text)).toEqual(["Pick a color", "private", "private"]);
+  } finally { index.close(); history.close(); store.close(); }
+});
+
+it("keeps a newer Desktop turn active when the index still describes an interrupted turn", async () => {
+  const index = new Database(join(home, "state_5.sqlite"));
+  const history = new Database(join(home, "thread_history_1.sqlite"));
+  const store = new SqliteStore();
+  new PermissionRequests(store.db);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  mkdirSync(join(home, "sessions"));
+  const path = join(home, "sessions", "rollout.jsonl");
+  const append = (type: string, payload: object, offset: number) => appendFileSync(path,
+    JSON.stringify({ type, timestamp: new Date(now + offset).toISOString(), payload }) + "\n");
+  try {
+    index.exec("create table threads(id, source, cwd, rollout_path, updated_at, archived)");
+    index.prepare("insert into threads values ('desktop','vscode','/repo',?, ?,0)").run(path, now / 1000);
+    history.exec("create table thread_turns(thread_id, turn_id, status, started_at, completed_at, rollout_ordinal)");
+    history.prepare("insert into thread_turns values ('desktop','old','interrupted',?,?,15000)").run(now / 1000 - 360, now / 1000 - 350);
+    append("session_meta", { id: "desktop" }, -600_000);
+    append("event_msg", { type: "task_started", turn_id: "current" }, -330_000);
+    append("response_item", { type: "custom_tool_call_output", call_id: "media", output: "x".repeat(128 * 1024) }, -250_000);
+    append("event_msg", { type: "item_completed", thread_id: "desktop", turn_id: "current",
+      started_at_ms: now - 121_000, item: { type: "McpToolCall", id: "tool" } }, -120_000);
+    const monitor = new ActivityMonitor(store);
+    const current = async () => (await monitor.snapshot()).items[0];
+    expect(await current()).toMatchObject({ state: "working" });
+
+    append("event_msg", { type: "item_completed", thread_id: "desktop", turn_id: "current", started_at_ms: now - 110_000,
+      item: { type: "AgentMessage", delivery: "async", id: "card", questions: [{ title: "Which mix?" }] } }, -110_000);
+    expect(await current()).toMatchObject({ state: "working", questionPending: true });
+    expect(await monitor.nativeQuestions()).toMatchObject([{ questions: [{ prompt: "Which mix?" }] }]);
+
+    append("response_item", { type: "message", role: "user", internal_chat_message_metadata_passthrough: { turn_id: "current" },
+      content: [{ type: "input_text", text: `<send_user_message_question_reply>\n${JSON.stringify([
+        { questionItemId: JSON.stringify(["request_user_input_async", "card", 0]), answer: "Dry" }
+      ])}\n</send_user_message_question_reply>` }] }, -100_000);
+    append("response_item", { type: "function_call", name: "wait_agent", namespace: "collaboration", call_id: "wait" }, -90_000);
+    expect(await current()).toMatchObject({ state: "working" });
+    expect((await current()).questionPending).toBeFalsy();
+
+    append("response_item", { type: "function_call", name: "request_user_input", call_id: "ask",
+      internal_chat_message_metadata_passthrough: { turn_id: "current" }, arguments: JSON.stringify({ questions: [{ id: "color", question: "Which color?" }] }) }, -80_000);
+    expect(await current()).toMatchObject({ state: "waiting", questionPending: true });
+    append("event_msg", { type: "task_complete", turn_id: "current" }, -70_000);
+    append("event_msg", { type: "item_completed", thread_id: "desktop", turn_id: "current",
+      started_at_ms: now - 90_000, item: { type: "McpToolCall", id: "late" } }, -60_000);
+    expect(await current()).toMatchObject({ state: "completed", updatedAt: now - 70_000 });
+    expect(await monitor.nativeQuestions()).toEqual([]);
   } finally { index.close(); history.close(); store.close(); }
 });
 
@@ -191,7 +362,10 @@ it("distinguishes a CLI question from a subsequent wait for a tool", async () =>
     const path = join(home, "sessions", "rollout.jsonl");
     index.exec("create table threads(id, source, cwd, rollout_path, updated_at, archived)");
     index.prepare("insert into threads values ('cli','exec','/repo',?,unixepoch(),0)").run(path);
-    writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id: "cli" } }) + "\n");
+    writeFileSync(path, [
+      { type: "session_meta", payload: { id: "cli" } },
+      { type: "event_msg", payload: { type: "task_started", turn_id: "current" } }
+    ].map(row => JSON.stringify(row) + "\n").join(""));
     const append = (payload: object) => appendFileSync(path, JSON.stringify({ type: "response_item", payload }) + "\n");
     const monitor = new ActivityMonitor(store);
     append({ type: "function_call", name: "request_user_input", call_id: "one" });
@@ -200,7 +374,7 @@ it("distinguishes a CLI question from a subsequent wait for a tool", async () =>
     append({ type: "function_call_output", call_id: "one" });
     append({ type: "function_call", name: "wait", call_id: "two" });
     const [item] = (await monitor.snapshot()).items;
-    expect(item.state).toBe("waiting");
+    expect(item.state).toBe("working");
     expect(item.questionPending).toBeFalsy();
   } finally { index.close(); store.close(); }
 });

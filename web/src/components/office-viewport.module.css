@@ -1,0 +1,59 @@
+.frame { position: relative; min-width: 0; isolation: isolate; }
+.viewport {
+  max-height: max(172px, calc(100dvh - var(--office-bar-height, 56px) - 74px));
+  padding-bottom: 40px;
+  overflow: auto;
+  scrollbar-width: thin;
+  touch-action: pan-x pan-y;
+  cursor: grab;
+}
+.viewport:focus { outline: none; }
+/* The zoom controls mark keyboard focus on the canvas without framing the building. */
+:global(html[data-keyboard]) .viewport:focus-visible + .controls { outline: 2px solid #a1e2c6; outline-offset: 2px; }
+.frame[data-panning="true"] .viewport { cursor: grabbing; user-select: none; }
+.extent { overflow: clip; }
+/* The roof overhang and sign sit inside the same scaled bounds as the rooms. */
+.world { min-width: calc(900px + var(--side-sign)); padding: 0 8px 14px; transform-origin: 0 0; }
+
+.controls, .edge {
+  position: absolute;
+  z-index: 3;
+  color: #fff0dd;
+  background: #262438ed;
+  border: 1px solid #9a7487;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px #171421cc;
+}
+.controls {
+  right: 12px;
+  bottom: 5px;
+  display: flex;
+  padding: 2px;
+}
+.controls button {
+  min-width: 27px;
+  height: 27px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  border-radius: 4px;
+}
+.controls button:hover:enabled, .edge:hover { color: #fff5e3; background: #54405a; }
+.edges { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.edge {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 11px;
+  justify-content: center;
+}
+.edge[data-direction="left"] { left: 3px; top: 50%; transform: translateY(-50%); }
+.edge[data-direction="right"] { right: 3px; top: 50%; transform: translateY(-50%); }
+.edge[data-direction="top"] { top: 3px; left: 50%; transform: translateX(-50%); }
+.edge[data-direction="bottom"] { bottom: 3px; left: 50%; transform: translateX(-50%); }

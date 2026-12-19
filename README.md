@@ -24,8 +24,15 @@ is omitted, and its model is preserved unless the caller explicitly overrides it
 The CLI equivalent is `agentctl worker launch --profile softec-yoda --sandbox
 read_only --title "Review" --phase review --prompt "Review the requested change"`.
 
-The managed CLI backend requires a local Codex installation and persistent
-`$CODEX_HOME/<profile>.config.toml` profiles. It uses detached supervision,
+To choose a signed-in Codex account, list the local IDs with `codex_accounts`
+or `agentctl worker accounts`. Pass the ID as `codex_account` to `worker_launch`
+or as `--codex-account` to `agentctl worker launch`. This selects the Codex home
+for one CLI worker. An optional `profile` selects a TOML configuration inside
+that home. Account-bound workers verify the signed-in user and workspace
+before launch and continuation. See [Codex account setup](desktop/README.md#codex-account-limits).
+
+The managed CLI backend requires a local Codex installation. Named profiles
+use persistent `$CODEX_HOME/<profile>.config.toml` files. It uses detached supervision,
 private durable JSONL/state files, exact-session continuation and the same
 requester subscriptions and wait contract as other workers. Changing a profile
 requires reviewing its identity before continuation; it cannot silently switch
@@ -502,9 +509,10 @@ conversations, where pending approvals remain visible.
 
 The browser polls the local read-only activity endpoint every 2.5 seconds
 (six seconds with all history). It does not start, resume or attach workers.
-It reads the Codex thread and turn indexes under `CODEX_HOME`, Pi session
-files under `PI_CODING_AGENT_SESSION_DIR` or the Pi session directory, and
-Agent Control's own records. An unfinished turn inferred from local events
+It reads the service's Codex thread and turn indexes, CLI histories from
+[additional configured Codex homes](desktop/README.md#codex-account-limits),
+Pi session files under `PI_CODING_AGENT_SESSION_DIR` or the Pi session
+directory, and Agent Control's own records. An unfinished turn inferred from local events
 loses its working indicator after five minutes without a fresh signal.
 **No signal** means that the monitor cannot establish the current state.
 
@@ -612,6 +620,13 @@ and permission prompts use a pause symbol on the window.
 Select a window to enter that room. **Offices**, **+** and pinch gestures
 also switch views. Companies with seven or more departments first open
 on the building. The browser remembers the last view per company.
+
+When a session publishes a task list, select the board in its office to read
+the tasks and their current status. Use the conversation picker if several
+sessions share the room. Codex Desktop and CLI use the latest acknowledged
+checklist in the recent local session log. OpenCode 1 uses its saved task
+list. OpenChamber and OpenCode 2 use the latest completed native `todowrite`
+in recent session history when the installed harness enables that tool.
 
 The office follows structured Agent Control questions across harnesses,
 including Pi workers. It also recognizes pending OpenChamber forms, questions
@@ -1390,6 +1405,12 @@ sessions and `server` selects the owning local or remote app-server endpoint;
 Attachment registers/subscribes the requesting conversation and discovers current
 control capabilities without starting a turn. Reattaching can reconnect the same
 card to its endpoint without resetting its usage baseline or observer cursor.
+
+For local CLI sessions, `worker_attach` looks up the UUID across registered
+homes. Pass `codex_account` to select a specific home if the UUID exists in
+more than one. An explicit local account cannot be combined with a server or
+authentication override. Attaching a failed session leaves the original turn
+and conversation intact.
 
 `agent_send_message` steers a loaded active turn or starts another turn on the
 same idle identity. `agent_stop` with `mode: "interrupt"` interrupts only the current

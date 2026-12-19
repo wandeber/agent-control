@@ -1,3 +1,4 @@
+import { cliEnvironment } from "../usage/codex-cli-profiles.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -656,7 +657,7 @@ function compileOverrides(input: {
   return result;
 }
 
-async function runtimeModelCatalogs(executable: string, cwd: string, config: JsonObject, modelResponse: JsonObject, signal?: AbortSignal) {
+async function runtimeModelCatalogs(executable: string, cwd: string, config: JsonObject, modelResponse: JsonObject, signal?: AbortSignal, home?: string) {
   const provider = string(config.model_provider) || "openai";
   const modelCatalogs = [{ provider, models: modelResponse }];
   if (provider !== "openai") {
@@ -664,13 +665,13 @@ async function runtimeModelCatalogs(executable: string, cwd: string, config: Jso
     // Probe that provider in a separate process; keep capability discovery on
     // the user's effective configuration and never rewrite their config.
     const models = await withAppServer(executable, cwd, ['model_provider="openai"'],
-      client => collectPages(client, "model/list", {}, "data"), signal);
+      client => collectPages(client, "model/list", {}, "data"), signal, home);
     modelCatalogs.push({ provider: "openai", models });
   }
   return modelCatalogs;
 }
 
-function codexModelInventory(config: JsonObject, catalogs: RuntimeRead["modelCatalogs"]) {
+function codexModelInventory(config: JsonObject, catalogs: RuntimeRead["modelCatalogs"], home?: string) {
   const configuredModels: Array<{ model: string; provider: string }> = [];
   const addConfiguredModel = (value: JsonObject) => {
     const model = string(value.model);
@@ -681,7 +682,7 @@ function codexModelInventory(config: JsonObject, catalogs: RuntimeRead["modelCat
   };
   addConfiguredModel(config);
   for (const profile of Object.values(object(config.profiles))) addConfiguredModel(object(profile));
-  for (const profile of configuredProfileModels()) addConfiguredModel(profile);
+  for (const profile of configuredProfileModels(home)) addConfiguredModel(profile);
   const defaultProvider = string(config.model_provider) || "openai";
   const providerConfig = object(config.model_providers);
   const providerIds = new Set([defaultProvider, ...catalogs.map(catalog => catalog.provider), ...Object.keys(providerConfig), ...configuredModels.map((entry) => entry.provider)]);
@@ -713,7 +714,7 @@ function codexModelInventory(config: JsonObject, catalogs: RuntimeRead["modelCat
 
 // The composer only needs model discovery. Avoid enumerating plugins, loading
 // application metadata or qualifying configured workers on every chat open.
-export async function readCodexChatCatalog(cwd: string, executable?: string) {
+export async function readCodexChatCatalog(cwd: string, executable?: string, home?: string) {
   const binary = executable ? resolveExecutable(executable) : resolveCodexExecutable();
   const signal = AbortSignal.timeout(15_000);
   return withAppServer(binary, cwd, [], async client => {
@@ -722,15 +723,15 @@ export async function readCodexChatCatalog(cwd: string, executable?: string) {
       collectPages(client, "model/list", {}, "data")
     ]);
     const config = object(object(response).config);
-    const catalogs = await runtimeModelCatalogs(binary, cwd, config, models, signal);
-    const { nativeModels } = codexModelInventory(config, catalogs);
+    const catalogs = await runtimeModelCatalogs(binary, cwd, config, models, signal, home);
+    const { nativeModels } = codexModelInventory(config, catalogs, home);
     const provider = string(config.model_provider) || "openai";
     return {
       models: nativeModels.filter(model => model.available && (model.model_provider === provider ||
         model.model_provider === "openai" || model.model_provider in object(config.model_providers))),
       provider, model: string(config.model), effort: string(config.model_reasoning_effort)
     };
-  }, signal);
+  }, signal, home);
 }
 
 async function readRuntime(executable: string, cwd: string, refresh: boolean, signal?: AbortSignal): Promise<RuntimeRead> {
@@ -1070,7 +1071,7 @@ async function withAppServer<T>(
   cwd: string,
   overrides: string[],
   action: (client: CodexAppServerClient) => Promise<T>,
-  signal?: AbortSignal
+  signal?: AbortSignal, home?: string
 ): Promise<T> {
   const args = [
     "app-server",
@@ -1082,6 +1083,7 @@ async function withAppServer<T>(
     executable,
     args,
     cwd,
+    ...(home ? { env: cliEnvironment(home) } : {}),
     detached: true
   });
   let timedOut = false;
@@ -1145,8 +1147,7 @@ function executableVersion(executable: string): string {
   return result.stdout.trim() || result.stderr.trim();
 }
 
-function configuredProfileModels(): JsonObject[] {
-  const home = process.env.CODEX_HOME ?? join(homedir(), ".codex");
+function configuredProfileModels(home = process.env.CODEX_HOME ?? join(homedir(), ".codex")): JsonObject[] {
   try {
     return readdirSync(home)
       .filter((name) => name.endsWith(".config.toml"))

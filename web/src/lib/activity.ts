@@ -1,8 +1,13 @@
 import type { ActivityItem, ActivitySource, ActivityState } from "../../../mcp/agent-control/src/activity/types";
-export type { ActivityDelivery, ActivityItem, ActivityPage, ActivitySnapshot, ActivitySource, ActivityState, NativeQuestionGroup } from "../../../mcp/agent-control/src/activity/types";
+export type { ActivityDelivery, ActivityItem, ActivityPage, ActivitySnapshot, ActivitySource, ActivityState, ActivityTask, NativeQuestionGroup } from "../../../mcp/agent-control/src/activity/types";
 
 export const sourceNames = { codex: "Codex", "codex-cli": "Codex CLI", pi: "Pi", openchamber: "OpenChamber", control: "Agent Control" };
 export const stateNames = { working: "Working", waiting: "Waiting", queued: "Queued", completed: "Completed", failed: "Failed", stopped: "Stopped", unknown: "No signal" };
+
+export function activitySourceLabel(item: Pick<ActivityItem, "source" | "codexProfile">) {
+  const source = sourceNames[item.source];
+  return item.codexProfile ? `${source} · ${item.codexProfile}` : source;
+}
 
 export interface ActivityBranch {
   item: ActivityItem;
@@ -42,7 +47,7 @@ export function activityTree(items: ActivityItem[], source: ActivitySource | nul
   }
   for (const item of items) {
     if ((source && item.source !== source) || (state && item.state !== state)) continue;
-    if (needle && ![item.name, item.project, item.model, sourceNames[item.source]].join(" ").toLowerCase().includes(needle)) continue;
+    if (needle && ![item.name, item.project, item.model, activitySourceLabel(item)].join(" ").toLowerCase().includes(needle)) continue;
     include(item).matches = true;
   }
   function summarize(group: ActivityBranch[]) {

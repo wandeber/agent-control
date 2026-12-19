@@ -1,3 +1,5 @@
+import { cliEnvironment } from "../usage/codex-cli-profiles.js";
+import type { CodexAccountBinding } from "./codex-account.js";
 import { requireCodexExecutable } from "../core/executables.js";
 import { executionHarness } from "../core/harnesses.js";
 import Database from "../storage/database.js";
@@ -19,6 +21,7 @@ import {
 } from "../core/configured-agent-runtime.js";
 
 export interface InteractiveCliJob {
+  codex_account?: CodexAccountBinding;
   executable: string;
   cwd: string;
   prompt: string;
@@ -82,7 +85,7 @@ export async function runInteractiveCliTurn(job: InteractiveCliJob, control: Int
       "app-server", "--listen", "stdio://",
       ...(configured?.app_server_overrides ?? []).flatMap((entry) => ["-c", entry])
     ],
-    cwd: job.cwd,
+    cwd: job.cwd, env: cliEnvironment(job.codex_account?.home),
     detached: true
   }, job.db_path);
   const db = new Database(job.db_path);

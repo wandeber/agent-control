@@ -17,6 +17,7 @@ import {
 import type { Stats } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { relayConfig, type RelayConfig } from "../relay/types.js";
 import { ControllerError } from "./errors.js";
 import { hashToken } from "./identity.js";
 import { isBridgeGrantId, isOrchestratorActionId } from "./ids.js";
@@ -68,6 +69,20 @@ const actionClaimRecordSchema = z
 type BridgeCredentialRecord = z.infer<typeof bridgeCredentialRecordSchema>;
 type ActionClaimRecord = z.infer<typeof actionClaimRecordSchema>;
 
+const teamsAccountId = /^[a-f0-9]{64}$/;
+const teamsAccountSchema = z.object({
+  id: z.string().regex(teamsAccountId),
+  tenant: z.union([z.enum(["organizations", "common", "consumers"]), z.string().uuid()]),
+  clientId: z.string().uuid(),
+  userId: z.string().min(1).max(256),
+  label: z.string().min(1).max(256),
+  refreshToken: z.string().min(1).max(64_000),
+  calendarNotifications: z.literal(true).optional(),
+  mailDisabled: z.literal(true).optional()
+}).strict();
+export type TeamsAccountCredential = z.infer<typeof teamsAccountSchema>;
+type CredentialKind = "bridge" | "action_claim" | "teams_account" | "personal_relay";
+
 export interface LocalCredentialAuthority {
   getBridgeGrant(bridgeGrantId: string): BridgeGrantRecord | null;
   getOrchestratorAction(actionId: string): OrchestratorActionRecord | null;
@@ -98,7 +113,8 @@ export class LocalCredentialStore {
 
   constructor(
     private readonly authority: LocalCredentialAuthority,
-    root = credentialsRoot()
+    root = credentialsRoot(),
+    private readonly accountNamespace: "teams" | "calendar" | "mail" = "teams"
   ) {
     this.root = resolve(root);
     this.bridgesDirectory = resolve(this.root, "bridges");
@@ -408,7 +424,60 @@ export class LocalCredentialStore {
     return parsed.data;
   }
 
-  private readCredentialJson(kind: "bridge" | "action_claim", id: string): unknown {
+  // Grants and refreshes for different Graph scopes must never replace a Teams login.
+  forMicrosoft(service: "calendar" | "mail"): LocalCredentialStore {
+    return new LocalCredentialStore(this.authority, this.root, service);
+  }
+
+  listTeamsAccounts(): TeamsAccountCredential[] {
+    const directory = join(this.root, this.accountNamespace + "-accounts");
+    try { lstatSync(directory); }
+    catch (error) { if (isMissingPathError(error)) return []; throw error; }
+    return readdirSync(this.ensureHierarchy("teams_account")).filter(filename =>
+      filename.endsWith(".json") && teamsAccountId.test(filename.slice(0, -5)))
+      .map(filename => this.readTeamsAccount(filename.slice(0, -5)))
+      .filter((record): record is TeamsAccountCredential => record !== undefined);
+  }
+
+  readTeamsAccount(id: string): TeamsAccountCredential | undefined {
+    try {
+      const record = teamsAccountSchema.safeParse(this.readCredentialJson("teams_account", id));
+      if (record.success && record.data.id === id) return record.data;
+    } catch (error) {
+      if (error instanceof ControllerError && error.details?.missing === true) return;
+      throw error;
+    }
+    throw credentialStoreError("credential_store_invalid_record", "Invalid Teams account credential.");
+  }
+
+  writeTeamsAccount(record: TeamsAccountCredential): void {
+    this.writeCredential("teams_account", record.id, teamsAccountSchema.parse(record));
+  }
+
+  removeTeamsAccount(id: string): void {
+    try { this.removeCredentialFile("teams_account", id); }
+    catch (error) { if (!isMissingPathError(error)) throw error; }
+  }
+
+  readRelay(): RelayConfig | undefined {
+    try { lstatSync(join(this.root, "personal-relay")); }
+    catch (error) { if (isMissingPathError(error)) return; throw error; }
+    try { return relayConfig.parse(this.readCredentialJson("personal_relay", "connection")); }
+    catch (error) {
+      if (error instanceof ControllerError && error.details?.missing === true) return;
+      throw error;
+    }
+  }
+
+  writeRelay(record: RelayConfig) {
+    this.writeCredential("personal_relay", "connection", relayConfig.parse(record));
+  }
+
+  relayDirectory() { return this.ensureHierarchy("personal_relay"); }
+
+  removeRelay() { this.removeCredentialFile("personal_relay", "connection"); }
+
+  private readCredentialJson(kind: CredentialKind, id: string): unknown {
     const path = this.credentialPath(kind, id);
     let before: Stats;
     try {
@@ -446,9 +515,9 @@ export class LocalCredentialStore {
   }
 
   private writeCredential(
-    kind: "bridge" | "action_claim",
+    kind: CredentialKind,
     id: string,
-    value: BridgeCredentialRecord | ActionClaimRecord
+    value: BridgeCredentialRecord | ActionClaimRecord | TeamsAccountCredential | RelayConfig
   ): void {
     const directory = this.ensureHierarchy(kind);
     const destination = this.credentialPath(kind, id);
@@ -503,17 +572,19 @@ export class LocalCredentialStore {
     }
   }
 
-  private credentialPath(kind: "bridge" | "action_claim", id: string): string {
-    if (kind === "bridge" ? !isBridgeGrantId(id) : !isOrchestratorActionId(id)) {
+  private credentialPath(kind: CredentialKind, id: string): string {
+    const validate = { bridge: isBridgeGrantId, action_claim: isOrchestratorActionId, teams_account: (value: string) => teamsAccountId.test(value),
+      personal_relay: (value: string) => value === "connection" }[kind];
+    if (!validate(id)) {
       throw credentialStoreError("credential_store_unsafe_path", "Invalid credential id.");
     }
     const directory = this.ensureHierarchy(kind);
     return directChildPath(directory, `${id}.json`);
   }
 
-  private ensureHierarchy(kind: "bridge" | "action_claim"): string {
+  private ensureHierarchy(kind: CredentialKind): string {
     if (process.platform === "win32") {
-      throw credentialStoreError("credential_store_unsafe_path", "Local bridge credentials and action claims require verified private filesystem permissions, which this store does not support on Windows.");
+      throw credentialStoreError("credential_store_unsafe_path", "Local credentials require verified private filesystem permissions, which this store does not support on Windows.");
     }
     const controlHome = dirname(this.root);
     // The control home can already contain public runtime assets and user
@@ -522,7 +593,8 @@ export class LocalCredentialStore {
     // and its children are required to remain exactly 0700 on every access.
     ensurePrivateDirectory(controlHome, true, false);
     ensurePrivateDirectory(this.root, false);
-    const directory = kind === "bridge" ? this.bridgesDirectory : this.actionClaimsDirectory;
+    const directory = { bridge: this.bridgesDirectory, action_claim: this.actionClaimsDirectory,
+      teams_account: join(this.root, this.accountNamespace + "-accounts"), personal_relay: join(this.root, "personal-relay") }[kind];
     ensurePrivateDirectory(directory, false);
     return directory;
   }
@@ -638,7 +710,7 @@ export class LocalCredentialStore {
     }
   }
 
-  private removeCredentialFile(kind: "bridge" | "action_claim", id: string): void {
+  private removeCredentialFile(kind: CredentialKind, id: string): void {
     const path = this.credentialPath(kind, id);
     safeLstatRegularFile(path);
     unlinkSync(path);

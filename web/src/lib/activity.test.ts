@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { activityTree, type ActivityItem } from "./activity";
+import { activitySourceLabel, activityTree, type ActivityItem } from "./activity";
 
 const root: ActivityItem = { id: "desktop", source: "codex", name: "Launch", project: "demo", updatedAt: 1, state: "completed" };
 const child: ActivityItem = { ...root, id: "child", source: "pi", parentId: root.id };
@@ -14,4 +14,10 @@ it("keeps the path to a matching active grandchild without double counting its c
 it("keeps every participant visible when independent sources form a cycle", () => {
   const tree = activityTree([{ ...root, parentId: worker.id }, worker, child], null, "");
   expect(tree).toMatchObject([{ active: 1, count: 3 }]);
+});
+
+it("labels and finds a CLI conversation by its configured profile", () => {
+  const external: ActivityItem = { ...root, id: "external", source: "codex-cli", codexProfile: "Softec" };
+  expect(activitySourceLabel(external)).toBe("Codex CLI · Softec");
+  expect(activityTree([root, external], "codex-cli", "softec")).toMatchObject([{ item: external }]);
 });

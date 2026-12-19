@@ -139,6 +139,13 @@ function wavHeader(pcmBytes) {
     header.writeUInt32LE(pcmBytes, 40);
     return header;
 }
+export async function compatibleAudio(audio, mimeType, signal) {
+    const format = AUDIO_FORMATS.get(mimeType);
+    if (!format)
+        throw new Error("Unsupported recording format.");
+    const pcm = await decodeRecording(audio, format, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+    return Buffer.concat([wavHeader(pcm.length), pcm]);
+}
 // Pin localhost to OS loopback addresses without consulting DNS or the hosts file.
 const loopbackLookup = (_host, options, callback) => {
     const ipv4 = { address: "127.0.0.1", family: 4 };

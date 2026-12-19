@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createReadStream, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
+import { signMacApp } from "./sign-macos.mjs";
 
 const profile = process.argv[2];
 if (!["debug", "release"].includes(profile)) throw new Error("Missing desktop build profile.");
@@ -31,9 +32,6 @@ if (windows) {
   const installers = readdirSync(join(output, "bundle/nsis")).filter(file => file.endsWith("-setup.exe"));
   if (installers.length !== 1) throw new Error("Expected one NSIS installer.");
 } else {
-  // Keep Node's own signature for V8 and SQLite. Only sign the enclosing local app.
-  run("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime",
-    "--entitlements", join(root, "Entitlements.plist"), app]);
-  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+  signMacApp(app);
 }
 run(node, ["-e", 'new (require("better-sqlite3"))(":memory:").prepare("SELECT 1").get()']);

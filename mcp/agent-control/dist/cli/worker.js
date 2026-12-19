@@ -1,3 +1,4 @@
+import { codexAccountChoices, selectCodexAccount } from "../usage/codex-cli-profiles.js";
 import { observeLaunchCoordinator, prepareLaunchOwner } from "../core/launch-context.js";
 import { addRequesterOptions, attachRequester } from "./observation.js";
 import { spawn } from "node:child_process";
@@ -13,10 +14,13 @@ const MAX_WORKER_INPUT_HANDOFF_PAYLOAD_BYTES = 16 * 1024;
 const MAX_WORKER_INPUT_HANDOFF_COLLECTION_BYTES = 64 * 1024;
 export function registerWorkerCommands(program, deps) {
     const worker = program.command("worker").description("Launch standalone workers through Agent Control.");
+    worker.command("accounts").description("List local Codex account IDs and labels.")
+        .action(async () => deps.output({ accounts: await codexAccountChoices() }));
     addRequesterOptions(worker
         .command("launch"))
         .description("Register/start a worker, wire optional subscriptions, and optionally arm a detached watcher.")
         .option("--backend <backend>", "Backend kind, including pi-rpc; defaults to codex-cli with profile, otherwise Pi (pi-rpc).")
+        .option("--codex-account <id>", "Codex CLI account ID from worker accounts.")
         .option("--profile <profile>", "Codex CLI profile for any configured provider/model.")
         .option("--sandbox <sandbox>", "read_only or workspace.")
         .option("--approval-policy <policy>", "On-request approvals in the console for managed Codex workers; defaults unchanged.")
@@ -58,7 +62,7 @@ export function registerWorkerCommands(program, deps) {
         .option("--watch-timeout-ms <ms>", "Detached watcher timeout in milliseconds.", parseIntOption)
         .option("--watch-interval-ms <ms>", "Detached watcher refresh interval.", parseIntOption, DEFAULT_WORKER_WATCH_INTERVAL_MS)
         .action(async (options) => {
-        if (options.approvalPolicy && (options.backend ?? defaultWorkerBackend(options.profile)) !== "codex-cli")
+        if (options.approvalPolicy && (options.backend ?? defaultWorkerBackend(options.codexAccount ?? options.profile)) !== "codex-cli")
             throw new Error("Interactive codex-thread approvals require MCP worker_launch; CLI profile workers use their detached supervisor.");
         deps.output(await launchWorker(options, deps));
     });
@@ -97,9 +101,14 @@ export function registerWatchCommands(program, deps) {
         .action(async (options) => deps.output(await runDetachedWatch(options, deps)));
 }
 export async function launchWorker(options, deps) {
-    options.backend ??= defaultWorkerBackend(options.profile);
+    options.backend ??= defaultWorkerBackend(options.codexAccount ?? options.profile);
     if (options.approvalPolicy && (options.approvalPolicy !== "on-request" || !["codex-thread", "codex-cli"].includes(options.backend)))
         throw new Error("Interactive approvals require a managed Codex backend and on-request.");
+    if (options.codexAccount !== undefined) {
+        if (options.backend !== "codex-cli")
+            throw new Error("--codex-account requires codex-cli.");
+        await selectCodexAccount(options.codexAccount);
+    }
     if (options.profile && options.backend !== "codex-cli")
         throw new Error("--profile requires codex-cli.");
     if (options.sandbox && !["codex-cli", "codex-thread", "pi-rpc"].includes(options.backend))
@@ -246,6 +255,7 @@ export async function launchWorker(options, deps) {
             metadata: {
                 ...(options.approvalPolicy ? { approval_policy: options.approvalPolicy } : {}),
                 ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+                ...(options.codexAccount ? { codex_account: options.codexAccount } : {}),
                 ...(options.profile ? { profile: options.profile } : {}),
                 ...(options.sandbox ? { sandbox: options.sandbox } : {}),
                 ...(options.configuredAgent ? { configured_agent: options.configuredAgent } : {})
@@ -281,6 +291,7 @@ export async function launchWorker(options, deps) {
         coordinator_observer: coordinatorObserver,
         agent_id: workerAgent.agent_id,
         backend: workerAgent.backend,
+        ...(options.codexAccount ? { codex_account: options.codexAccount } : {}),
         title: workerAgent.title,
         state: "running",
         artifact,

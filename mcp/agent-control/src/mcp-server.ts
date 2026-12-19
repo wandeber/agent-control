@@ -24,6 +24,8 @@ import { ConsoleSessions, type FlowConsoleSelection } from "./console-sessions.j
 import { openBrowserConsole } from "./browser-console.js";
 import { dispatchOfficeConsoleCommand } from "./office-console-broker.js";
 import { officeDestinationSchema } from "./office-console-destinations.js";
+import { mailDestinationSchema } from "./office-mail-destination.js";
+import { inboxWidgets, widgetOperations, widgetOperationSchema } from "./office-widget-protocol.js";
 import { escapeInlineScript } from "./inline-script.js";
 import { handleTool } from "./tools/handlers.js";
 import { TOOL_DEFINITIONS } from "./tools/tool-definitions.js";
@@ -235,6 +237,48 @@ const BROWSER_OFFICE_TOOLS = [{
   name: "reload_agent_control_console",
   description: "Reload the open local Agent Control console from the version currently served and restore its view where available. Does not rebuild, restart or open a console. Only an applied result confirms a new document restored the view.",
   inputSchema: { type: "object", properties: { console: consoleTarget }, additionalProperties: false }
+}, {
+  name: "open_agent_control_mail",
+  description: "Open one recent Inbox message in the running Agent Control desktop Mail reader on the operator's explicit request. Match by subject, sender or received date and optionally narrow by account. Ask the user when multiple candidates are returned, then call again with the exact message_id. Only applied confirms the message is displayed. The tool does not return the body or change the mailbox.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      message_id: { type: "string", description: "Exact opaque message_id from a previous ambiguous_mail result. Use alone." },
+      subject: { type: "string", maxLength: 200, description: "All or part of the subject." },
+      sender: { type: "string", maxLength: 200, description: "All or part of the displayed sender." },
+      account: { type: "string", maxLength: 200, description: "Inbox label or exact account_id to narrow the match." },
+      received_on: { type: "string", format: "date", description: "Local received date, YYYY-MM-DD." }
+    },
+    additionalProperties: false,
+    oneOf: [{ required: ["message_id"], maxProperties: 1 }, {
+      not: { required: ["message_id"] }, anyOf: [{ required: ["subject"] }, { required: ["sender"] }, { required: ["received_on"] }]
+    }]
+  }
+}] as const;
+
+const WIDGET_TOOLS = [{
+  name: "widget_actions_list",
+  description: "Discover the Agent Control desktop inbox widget actions and their scope. Available actions depend on the widget.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, openWorldHint: false }
+}, {
+  name: "widget_action_run",
+  description: "List pending widget items or mark them as seen in the visible local Agent Control desktop. Seen changes affect only Agent Control. Only applied confirms the action. Use exact IDs from list_pending and mark items only on the operator's explicit request.",
+  inputSchema: {
+    type: "object", additionalProperties: false, required: ["widget", "operation"],
+    properties: {
+      widget: { type: "string", enum: inboxWidgets },
+      operation: { type: "string", enum: widgetOperations.map(action => action.operation) },
+      message_id: { type: "string", minLength: 1, maxLength: 160, description: "Exact pending message ID for mark_seen." },
+      offset: { type: "integer", minimum: 0, maximum: 5000, description: "Use next_offset from the preceding list_pending result." }
+    },
+    oneOf: [
+      { properties: { operation: { const: "list_pending" } }, not: { required: ["message_id"] } },
+      { properties: { operation: { const: "mark_seen" } }, required: ["message_id"], not: { required: ["offset"] } },
+      { properties: { operation: { const: "mark_all_seen" } }, maxProperties: 2 }
+    ]
+  },
+  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false }
 }] as const;
 
 const server = new Server(
@@ -262,6 +306,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     REUSE_CONSOLE_TOOL,
     CLOSE_CONSOLE_TOOL,
     ...BROWSER_OFFICE_TOOLS,
+    ...WIDGET_TOOLS,
     ...APP_TOOL_DEFINITIONS,
     ...APP_AGENT_DEFINITION_TOOL_DEFINITIONS
   ]
@@ -313,6 +358,27 @@ server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
         requireLocalOperator("Office configuration");
         offices ??= new GroupService(store, agentDefinitions);
         return handleOfficeConfigurationTool(offices, name, request.params.arguments ?? {});
+      });
+      return jsonResult(result);
+    }
+    if (name === "widget_actions_list" || name === "widget_action_run") {
+      const result = await withMcpCaller(request.params._meta, () => {
+        requireLocalOperator("Widget actions");
+        const args = request.params.arguments ?? {};
+        if (name === "widget_actions_list") {
+          if (Object.keys(args).length) throw new ControllerError("Widget discovery takes no arguments.", "validation");
+          return { scope: "visible_desktop", provider_writes: false,
+            widgets: inboxWidgets.map(widget => ({ widget, actions: widgetOperations })) };
+        }
+        return dispatchOfficeConsoleCommand({ action: "widget", operation: widgetOperationSchema.parse(args) }, cancellation);
+      });
+      return jsonResult(result);
+    }
+    if (name === "open_agent_control_mail") {
+      const result = await withMcpCaller(request.params._meta, () => {
+        requireLocalOperator("Opening Mail");
+        return dispatchOfficeConsoleCommand({ action: "open_mail",
+          destination: mailDestinationSchema.parse(request.params.arguments ?? {}) }, cancellation);
       });
       return jsonResult(result);
     }

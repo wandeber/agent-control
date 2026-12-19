@@ -3,7 +3,8 @@ import { ControllerError } from "./errors.js";
 import { nowIso } from "./ids.js";
 export const nativeQuestionId = /^native_[a-f0-9]{64}$/;
 function sourceThread(activityId) {
-    return activityId.startsWith("codex:") ? activityId.slice("codex:".length) : "";
+    // The host-provided receipt APIs use the service home's native thread IDs.
+    return /^codex:([^:]+)$/.exec(activityId)?.[1] ?? "";
 }
 function delivery({ native_id, activity_id, binding_json, prompt, answer_json, recorded_at, confirmed_at }) {
     const ref = JSON.parse(binding_json);

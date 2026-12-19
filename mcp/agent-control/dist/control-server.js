@@ -1,3 +1,4 @@
+import { CodexQuotaRecovery } from "./usage/codex-recovery.js";
 import { serveQuestionMedia } from "./question-media-response.js";
 import { NativeInbox } from "./core/native-inbox.js";
 import { consoleQuestionAnswerSchema } from "./tools/questions.js";
@@ -13,16 +14,45 @@ import { GroupService } from "./groups.js";
 import { ControllerError, errorToPayload } from "./core/errors.js";
 import { resolveAdminKey } from "./core/identity.js";
 import { ActivityMonitor } from "./activity/monitor.js";
+import { codexAccountChoices } from "./usage/codex-cli-profiles.js";
 import { ChatService } from "./activity/chat.js";
-import { DictationEngine, localDictationModel } from "./activity/dictation.js";
+import { compatibleAudio, DictationEngine, localDictationModel } from "./activity/dictation.js";
 import { OFFICE_CONSOLE_POLL, OfficeConsoleBroker, officeConsolePollSchema } from "./office-console-broker.js";
 import { resolveOfficeDestination } from "./office-console-destinations.js";
 import { readUsageAttribution } from "./usage/attribution.js";
 import { UsageDashboardService } from "./usage/service.js";
+import { TeamsRoom, TEAMS_ROOM_ROUTE } from "./rooms/teams-room.js";
+import { MicrosoftAccounts, MicrosoftError } from "./rooms/microsoft-accounts.js";
+import { MailRoom, MAIL_ROOM_ROUTE, MailRoomError } from "./rooms/mail-room.js";
+import { TelegramRoom, TELEGRAM_ROOM_ROUTE, TelegramRoomError } from "./rooms/telegram-room.js";
+import { CalendarRoom, CALENDAR_ROOM_ROUTE } from "./rooms/calendar-room.js";
+import { createSystemSampler, SYSTEM_STATS_ROUTE } from "./rooms/system-stats.js";
+import { PersonalRelay, RELAY_ROUTE } from "./relay/service.js";
+import { RelayError } from "./relay/types.js";
 export async function startControlServer(options) {
-    const { controller, store } = createController(undefined, { interactiveOnly: options.desktop });
+    const { controller, store, credentialStore } = createController(undefined, { interactiveOnly: options.desktop });
+    const teams = options.desktop ? new TeamsRoom(credentialStore) : undefined;
+    const microsoft = options.desktop ? new MicrosoftAccounts(credentialStore, fetch, Date.now, teams?.accountLinks) : undefined;
+    const calendar = microsoft && new CalendarRoom(microsoft, options.localCalendar);
+    const mail = microsoft && new MailRoom(microsoft);
+    const telegram = options.desktop ? new TelegramRoom({ registration: options.telegramRegistration, state: options.telegramState }) : undefined;
+    const sampleSystem = options.desktop ? createSystemSampler() : undefined;
+    const relay = teams && microsoft && mail && new PersonalRelay(credentialStore, { teams: teams.graph, ...microsoft.clients }, service => { if (service === "teams")
+        teams.invalidate();
+    else if (service === "mail")
+        mail.invalidate(); }, fetch, undefined, options.notificationPlugins);
+    const rooms = [[TEAMS_ROOM_ROUTE, teams], [CALENDAR_ROOM_ROUTE, calendar], [MAIL_ROOM_ROUTE, mail], [TELEGRAM_ROOM_ROUTE, telegram],
+        [RELAY_ROUTE, relay]];
+    const stopRooms = () => {
+        relay?.close();
+        teams?.close();
+        microsoft?.close();
+        mail?.close();
+        return telegram?.close();
+    };
     const agentDefinitions = new AgentDefinitionService(controller);
     const activity = new ActivityMonitor(store);
+    const recovery = options.desktop ? new CodexQuotaRecovery(store, controller) : undefined;
     // A bundled Mac service runs inside its own resources, never a project folder.
     const offices = new GroupService(store, agentDefinitions, options.desktop ? "" : undefined);
     const chat = new ChatService(store, controller, activity, offices);
@@ -30,7 +60,7 @@ export async function startControlServer(options) {
     const usage = new UsageDashboardService(() => readUsageAttribution(store, agentDefinitions.list().agents));
     const officeConsole = new OfficeConsoleBroker(input => resolveOfficeDestination(input, { offices, activity, chat }), options.desktop, operation => operation.question_id.startsWith("codex:")
         ? operation.op === "select" && new NativeInbox(store).isPending(operation.question_id, operation.item_id)
-        : controller.pendingConsoleQuestions().some(item => item.question_id === operation.question_id));
+        : controller.pendingConsoleQuestions().some(item => item.question_id === operation.question_id), mail && (input => mail.resolveMessage(input)));
     let uiOrigin = options.uiOrigin;
     const permissionTokens = new Map();
     let closing = false;
@@ -50,6 +80,11 @@ export async function startControlServer(options) {
         if (closing) {
             response.writeHead(503);
             response.end();
+            return;
+        }
+        const roomRoute = request.url?.startsWith("/api/control/rooms/") === true;
+        if (roomRoute && !options.desktop) {
+            sendJson(response, 404, { error: "Rooms require Agent Control desktop." });
             return;
         }
         const questionRoute = request.url?.startsWith("/api/control/questions/");
@@ -107,6 +142,52 @@ export async function startControlServer(options) {
                 });
                 return;
             }
+            if (roomRoute && options.desktop) {
+                response.setHeader("Cache-Control", "no-store");
+                if (sampleSystem && url.pathname === SYSTEM_STATS_ROUTE) {
+                    if (request.method !== "GET")
+                        sendJson(response, 405, { error: "System metrics are read-only." });
+                    else
+                        sendJson(response, 200, await sampleSystem());
+                    return;
+                }
+                const match = rooms.find(([base]) => url.pathname === base || url.pathname.startsWith(base + "/"));
+                if (!match?.[1]) {
+                    sendJson(response, 404, { error: "Unknown desktop room." });
+                    return;
+                }
+                const [base, room] = match;
+                const abort = new AbortController();
+                response.once("close", () => abort.abort());
+                const result = await room.route(request.method, url.pathname.slice(base.length), () => readJson(request, room === calendar ? 65536 : 4096), url.searchParams, abort.signal);
+                if (room !== relay && request.method === "DELETE" && url.pathname.startsWith(base + "/connections/"))
+                    relay?.accountChanged();
+                if (!abort.signal.aborted) {
+                    if ("bytes" in result) {
+                        let { bytes, mimeType } = result;
+                        if (url.searchParams.get("format") === "wav") {
+                            try {
+                                bytes = await compatibleAudio(bytes, mimeType, abort.signal);
+                            }
+                            catch {
+                                if (!abort.signal.aborted)
+                                    sendJson(response, 422, { error: "Could not convert this audio. Compatible playback requires FFmpeg 6.1+ and audio of five minutes or less." });
+                                return;
+                            }
+                            mimeType = "audio/wav";
+                        }
+                        if (abort.signal.aborted)
+                            return;
+                        response.setHeader("content-type", mimeType);
+                        response.setHeader("content-length", bytes.length);
+                        response.setHeader("x-content-type-options", "nosniff");
+                        response.end(bytes);
+                    }
+                    else
+                        sendJson(response, 200, result);
+                }
+                return;
+            }
             if (usageRoute) {
                 response.setHeader("Cache-Control", "no-store");
                 if (request.method !== "GET")
@@ -121,7 +202,10 @@ export async function startControlServer(options) {
             }
             if (chatRoute) {
                 response.setHeader("Cache-Control", "no-store");
-                if (request.method === "GET" && url.pathname === "/api/control/chat/projects") {
+                if (request.method === "GET" && url.pathname === "/api/control/chat/codex-accounts") {
+                    sendJson(response, 200, await codexAccountChoices());
+                }
+                else if (request.method === "GET" && url.pathname === "/api/control/chat/projects") {
                     sendJson(response, 200, await chat.projects());
                 }
                 else if (request.method === "GET" && url.pathname === "/api/control/chat/options") {
@@ -338,6 +422,15 @@ export async function startControlServer(options) {
             sendJson(response, 404, { error: "Not found." });
         }
         catch (error) {
+            if (roomRoute) {
+                if (error instanceof MicrosoftError || error instanceof MailRoomError || error instanceof TelegramRoomError || error instanceof RelayError)
+                    sendJson(response, error.status, { error: error.message });
+                else if (error instanceof SyntaxError)
+                    sendJson(response, 400, { error: "Invalid room request." });
+                else
+                    sendJson(response, 503, { error: "The room is temporarily unavailable." });
+                return;
+            }
             if (activityRoute) {
                 sendJson(response, 503, { error: "Activity is temporarily unavailable." });
                 return;
@@ -427,6 +520,8 @@ export async function startControlServer(options) {
             client.terminate();
         wss.close();
         officeConsole.close();
+        await recovery?.close();
+        await stopRooms();
         dictation.close();
         chat.close();
         await Promise.allSettled([...activeRequests]);
@@ -441,6 +536,8 @@ export async function startControlServer(options) {
     }).catch(async (error) => { await cleanup(); throw error; });
     if (["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(server.address().address)) {
         await officeConsole.start();
+        relay?.start();
+        recovery?.start();
     }
     let closeTask;
     return {
@@ -450,6 +547,8 @@ export async function startControlServer(options) {
         close: () => closeTask ??= (async () => {
             // Stop accepting work first; upgraded sockets otherwise keep close pending.
             closing = true;
+            void recovery?.close();
+            void stopRooms();
             dictation.close();
             for (const client of wss.clients)
                 client.terminate();

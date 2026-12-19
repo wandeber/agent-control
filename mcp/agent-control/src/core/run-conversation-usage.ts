@@ -1,3 +1,4 @@
+import { boundAccount } from "../adapters/codex-account.js";
 import { codexRunUsageWithEvidence, type UsageEvidence } from "../adapters/codex-run-usage.js";
 import type { SqliteStore } from "../storage/sqlite-store.js";
 import { RunWakePolicy } from "./run-wake-policy.js";
@@ -51,7 +52,7 @@ export class RunConversationUsage {
     const cached: UsageSnapshotRecord | null = row?.thread_id === thread && row.started_at === window.start && row.ended_at === window.end ? JSON.parse(row.snapshot_json) : null;
     const baseline = agent.backend_handle?.usage_baseline as { rollout_path?: string } | undefined;
     let observed;
-    try { observed = codexRunUsageWithEvidence(thread, window.start, window.end, baseline?.rollout_path); }
+    try { observed = codexRunUsageWithEvidence(thread, window.start, window.end, baseline?.rollout_path, boundAccount(agent.backend_handle)?.home); }
     catch { return cached; }
     if (!observed) return cached;
     if (row?.thread_id === thread && row.started_at === window.start) {

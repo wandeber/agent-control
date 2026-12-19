@@ -91,6 +91,17 @@
   .agent-control-app[data-desktop="main"] .office-hud-tools > button { padding-inline: 8px; }
 }
 
+@media (max-width: 480px) {
+  /* Keep the dashboard editor and the inbox reachable beside the window controls. */
+  .agent-control-app[data-desktop="main"] .office-hud:has(.office-zoom) {
+    --toolbar-button-size: clamp(24px, calc((100vw - 160px) / var(--actions, 7)), 36px);
+    gap: 1px;
+  }
+  .agent-control-app[data-desktop="main"] .office-hud:has(.office-hud-tools > :nth-child(6)) { --actions: 8; }
+  .agent-control-app[data-desktop="main"] .office-hud-tools { gap: 1px; }
+  .agent-control-app[data-desktop="main"] .office-hud-tools > button { padding-inline: 2px; }
+}
+
 .desktop-workspace-picker {
   margin: 0 14px 10px;
   min-height: 28px;

@@ -22,6 +22,7 @@ const configurationTools = new Set([
   "office_company_list", "office_company_create", "office_department_configure",
   "agent_definition_list", "agent_definition_get", "agent_definition_inventory", "agent_definition_configure"
 ]);
+const desktopTools = new Set([...inboxTools, "open_agent_control_mail", "widget_actions_list", "widget_action_run"]);
 
 const commands = {
   mcp: { args: ["TOOL"], options: { "input-file": { type:"string" } } },
@@ -345,7 +346,7 @@ async function mcpCommand(name, args) {
   }
   const client = new Client({ name: "agent-office-helper", version: "1.0.0" });
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [fileURLToPath(new URL("dist/index.js", runtime)), ...(inboxTools.has(name) ? ["--interactive-only"] : [])], env, stderr: "ignore"
+    command: process.execPath, args: [fileURLToPath(new URL("dist/index.js", runtime)), ...(desktopTools.has(name) ? ["--interactive-only"] : [])], env, stderr: "ignore"
   });
   try {
     await client.connect(transport);
@@ -361,7 +362,7 @@ async function mcpCommand(name, args) {
 async function run({ name, positionals, values }) {
   const [first, second, third] = positionals;
   if (name === "mcp") {
-    if (!configurationTools.has(first) && !inboxTools.has(first)) throw new OfficeError("Choose an Office, inbox or configured-agent tool from the skill guide.");
+    if (!configurationTools.has(first) && !desktopTools.has(first)) throw new OfficeError("Choose an Office, inbox, widget, Mail or configured-agent tool from the skill guide.");
     let args = {};
     if (values["input-file"] !== undefined) {
       const raw = readFile(values["input-file"], "MCP arguments", "utf8");

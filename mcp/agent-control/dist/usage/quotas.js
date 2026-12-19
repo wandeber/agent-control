@@ -1,18 +1,22 @@
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { defaultCodexControlSocket, existingCodexControlUrl } from "../adapters/codex-socket.js";
 import { record } from "../activity/local.js";
 import { CodexAppServerClient } from "../adapters/codex-thread-adapter.js";
+import { findCodexExecutable, findExecutable } from "../core/executables.js";
+import { cliEnvironment, codexCliProfiles, readCodexQuotaConfiguration } from "./codex-cli-profiles.js";
+import { groupCodexQuotaReadings } from "./codex-quota-accounts.js";
 import { collectConnectedProviderQuotas } from "./openchamber-quotas.js";
 export { collectConnectedProviderQuotas };
 const CODEX = { id: "codex-account", provider: "openai", source: "Codex app-server account/rateLimits/read",
-    accountLabel: "Active ChatGPT account on the local Codex server" };
+    harness: "codex", activeAccount: true };
 const CODEX_PLANS = new Map([
     ["free", "Free"], ["go", "Go"], ["plus", "Plus"], ["pro", "Pro"], ["prolite", "Pro Lite"],
     ["team", "Team"], ["business", "Business"], ["enterprise", "Enterprise"], ["edu", "Edu"]
 ]);
-function unavailable(note) {
-    const { id, provider, source } = CODEX;
-    return { id, provider, source, status: "unavailable", windows: [], note };
+function unavailable(meter, note) {
+    return { meter: { ...meter, status: "unavailable", windows: [], note } };
 }
 function percentUsed(label, value, reset, resetUnit) {
     const percent = typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -33,7 +37,7 @@ function codexWindowName(minutes, fallback) {
         return `${minutes / 60}-hour`;
     return `${minutes}-minute`;
 }
-function codexWindows(payload) {
+function codexWindowReadings(payload) {
     const result = record(payload);
     const byId = record(result?.rateLimitsByLimitId);
     // The legacy snapshot repeats one bucket from the keyed response.
@@ -46,21 +50,84 @@ function codexWindows(payload) {
                 return [];
             const duration = codexWindowName(meter.windowDurationMins, name === "primary" ? "Primary" : "Secondary");
             const window = percentUsed(bucketId === "codex" ? duration : `Additional limit ${index + 1} · ${duration}`, meter.usedPercent, meter.resetsAt, 1000);
-            return window ? [window] : [];
+            if (!window)
+                return [];
+            const comparisonKey = window.resetsAt && typeof meter.windowDurationMins === "number"
+                && Number.isSafeInteger(meter.windowDurationMins) && meter.windowDurationMins > 0
+                ? JSON.stringify([bucketId, name, meter.windowDurationMins, window.resetsAt]) : undefined;
+            return [{ window, comparisonKey }];
         });
     });
 }
-async function readCodexAccount(client) {
+export async function readCodexAccount(client) {
     const result = record(await client.requestConnected("account/read", { refreshToken: false }));
-    return record(result?.account);
+    const account = record(result?.account);
+    const routing = record(result?.workspaceRouting);
+    const user = identityValue(result?.userId);
+    const workspace = identityValue(routing?.chatgptAccountId);
+    const plan = identityValue(account?.planType);
+    const email = identityValue(account?.email);
+    const origin = routingOrigin(routing?.backendOrigin);
+    const owner = origin && workspace && plan && account?.type === "chatgpt"
+        ? { origin, workspace, plan, user, email } : undefined;
+    return { account, owner, user, workspace, origin, plan, email };
 }
-export async function collectCodexQuota() {
+function maskedEmail(value) {
+    if (typeof value !== "string")
+        return;
+    const address = /^([a-z0-9])[^@\s]*@([a-z0-9.-]{1,60})$/i.exec(value);
+    return address ? `${address[1]}•••@${address[2]}` : undefined;
+}
+function identityValue(value) {
+    return typeof value === "string" && /^[^\s\u0000-\u001f\u007f]{1,512}$/u.test(value) ? value : undefined;
+}
+function routingOrigin(value) {
+    if (typeof value !== "string")
+        return;
+    const url = URL.parse(value);
+    return url?.protocol === "https:" && !url.username && !url.password ? url.origin : undefined;
+}
+function workspaceLabel(value) {
+    if (typeof value !== "string")
+        return;
+    const label = value.trim();
+    return /^[^@\u0000-\u001f\u007f]{1,70}$/u.test(label) ? label : undefined;
+}
+async function desktopCodexReading(desktopLabel) {
+    const meter = { ...CODEX, accountLabel: desktopLabel };
     // Use the explicit installed socket path, so the shared client never launches a fallback daemon.
     const endpoint = defaultCodexControlSocket();
     const endpointStat = await stat(endpoint).catch(() => undefined);
     if (!endpointStat || (process.platform !== "win32" && !endpointStat.isSocket()))
-        return unavailable("The local Codex control socket is unavailable.");
+        return unavailable(meter, "The local Codex control socket is unavailable.");
     const client = new CodexAppServerClient(existingCodexControlUrl(endpoint), undefined, undefined, ":memory:");
+    return readCodexQuota(client, meter);
+}
+async function cliCodexReadings(configured) {
+    const executable = findCodexExecutable()
+        ?? (!process.env.AGENT_CONTROL_CODEX_CLI_BIN && findExecutable(join(homedir(), ".local", "bin", "codex")));
+    const profiles = await codexCliProfiles(configured);
+    const meters = [];
+    for (let offset = 0; offset < profiles.length; offset += 4) {
+        const readings = profiles.slice(offset, offset + 4).map(async (profile) => {
+            const meter = { id: `codex-cli:${profile.id}`, provider: "openai", harness: "codex-cli",
+                accountLabel: profile.label, source: "Codex CLI app-server account/rateLimits/read" };
+            if (!executable) {
+                return profile.configured ? unavailable(meter, "The Codex CLI executable is unavailable.") : undefined;
+            }
+            const client = new CodexAppServerClient("stdio://", undefined, {
+                executable, args: ["app-server", "--listen", "stdio://"],
+                env: cliEnvironment(profile.home)
+            }, ":memory:");
+            return readCodexQuota(client, meter, true);
+        });
+        for (const reading of await Promise.all(readings))
+            if (reading)
+                meters.push(reading);
+    }
+    return meters;
+}
+async function readCodexQuota(client, meter, owned = false) {
     const signal = AbortSignal.timeout(6000);
     const close = () => client.close();
     signal.addEventListener("abort", close, { once: true });
@@ -77,37 +144,51 @@ export async function collectCodexQuota() {
             if (update?.planType != null)
                 planTypes.add(update.planType);
         });
-        const account = await readCodexAccount(client);
-        if (account?.type !== "chatgpt")
-            return unavailable("The local Codex server reports no active ChatGPT account.");
-        const planType = account.planType;
-        const plan = typeof planType === "string" ? CODEX_PLANS.get(planType.toLowerCase()) : undefined;
-        const windows = codexWindows(await client.requestConnected("account/rateLimits/read", null));
-        if (authModes.size) {
+        const snapshot = await readCodexAccount(client);
+        if (snapshot.account?.type !== "chatgpt")
+            return unavailable(meter, "This Codex client reports no active ChatGPT account.");
+        const plan = snapshot.plan ? CODEX_PLANS.get(snapshot.plan.toLowerCase()) ?? snapshot.plan : undefined;
+        const accountReading = { ...meter, accountLabel: meter.accountLabel ?? workspaceLabel(snapshot.account.workspaceName) ?? maskedEmail(snapshot.email), plan };
+        const quota = await client.requestConnected("account/rateLimits/read", null).catch(() => undefined);
+        const windows = codexWindowReadings(quota);
+        if (authModes.size || owned || snapshot.owner) {
             // A late account notification can be the initial snapshot. Compare the owner in memory only.
             const current = await readCodexAccount(client);
             const compatible = [...authModes].every(mode => mode === "chatgpt" || mode === "chatgptAuthTokens")
-                && [...planTypes].every(observed => observed === planType);
-            const sameAccount = typeof account.email === "string" && account.email.length > 0
-                && typeof planType === "string" && planType.length > 0
-                && current?.type === account.type && current.email === account.email && current.planType === planType;
-            if (!compatible || !sameAccount)
-                return unavailable("The local Codex account changed while reading its limits.");
+                && [...planTypes].every(observed => observed === snapshot.plan);
+            const sameAccount = current.account?.type === "chatgpt" && current.email === snapshot.email && current.plan === snapshot.plan
+                && current.user === snapshot.user && current.workspace === snapshot.workspace && current.origin === snapshot.origin;
+            if (!compatible || !sameAccount || (authModes.size && !snapshot.email && !snapshot.user)) {
+                return unavailable(meter, "The local Codex account changed or could not be verified while reading its limits.");
+            }
         }
+        const evidence = { owner: snapshot.owner, configuredLabel: meter.accountLabel };
         if (!windows.length)
-            return unavailable("The local Codex server returned no usage windows for this account.");
-        const status = windows.every(window => window.percent !== undefined && window.resetsAt) ? "available" : "partial";
-        return { ...CODEX, plan, status, windows };
+            return { ...evidence, ...unavailable(accountReading, "Codex returned no usage windows for this account.") };
+        const status = windows.every(({ window }) => window.percent !== undefined && window.resetsAt) ? "available" : "partial";
+        return { ...evidence, windows, meter: { ...accountReading, status, windows: windows.map(reading => reading.window) } };
     }
     catch {
-        return unavailable("The local Codex server could not read the ChatGPT account limits.");
+        return unavailable(meter, "Codex could not read the ChatGPT account limits.");
     }
     finally {
         signal.removeEventListener("abort", close);
-        close();
+        if (owned)
+            await client.closeAndWait().catch(() => client.close(true));
+        else
+            close();
     }
 }
+export async function collectCodexQuota() {
+    const { desktopLabel } = await readCodexQuotaConfiguration();
+    return (await desktopCodexReading(desktopLabel)).meter;
+}
+export async function collectNativeCodexQuotas() {
+    const { desktopLabel, profiles } = await readCodexQuotaConfiguration();
+    const [desktop, cli] = await Promise.all([desktopCodexReading(desktopLabel), cliCodexReadings(profiles)]);
+    return groupCodexQuotaReadings([desktop, ...cli]);
+}
 export async function collectQuotaMeters() {
-    const [codex, connected] = await Promise.all([collectCodexQuota(), collectConnectedProviderQuotas()]);
-    return [codex, ...connected];
+    const [codex, connected] = await Promise.all([collectNativeCodexQuotas(), collectConnectedProviderQuotas()]);
+    return [...codex, ...connected];
 }

@@ -37,6 +37,8 @@ copy(join(pkg, "runtime", worker));
 copy(join(pkg, "runtime", worker + ".lock"));
 for (const file of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) copy(join(pkg, file));
 copy(pkg + "/dist");
+copy("relay/worker.mjs");
+copy("relay/wrangler.jsonc");
 copy("web/out", "web-runtime");
 copy("desktop/scripts/service.mjs", "service.mjs");
 copy("LICENSE");

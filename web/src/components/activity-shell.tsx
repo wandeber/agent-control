@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  activityMessagesPath, activityTree, conversationKey, elapsed, isCurrent, sourceNames, stateNames, type ActivityBranch, type ActivityItem,
+  activityMessagesPath, activitySourceLabel, activityTree, conversationKey, elapsed, isCurrent, sourceNames, stateNames, type ActivityBranch, type ActivityItem,
   type ActivityPage, type ActivitySnapshot, type ActivitySource, type ActivityState
 } from "@/lib/activity";
 import { controlApiBase, fetchAgentMessages, fetchAgentQuestions, useNativeQuestions } from "@/lib/api";
@@ -196,14 +196,15 @@ function Branch({ branch, now, onOpen, compact, focus, appearances }: TeamProps)
   const open = expanded ?? (!compact || !branch.matches);
   const Icon = sourceIcons[item.source];
   const StateIcon = stateIcons[item.state];
+  const source = activitySourceLabel(item);
   const descendants = branch.count - Number(branch.matches);
   return <li className="activity-branch">
     <div className="activity-row" data-source={item.source} data-state={item.state} data-context={!branch.matches}>
-      <button type="button" className="activity-session" onClick={() => onOpen(item.id)} title={[item.name, item.model, item.project].filter(Boolean).join(" · ")} aria-label={`View ${item.name}, ${stateNames[item.state]}`}>
+      <button type="button" className="activity-session" onClick={() => onOpen(item.id)} title={[item.name, item.model, item.codexProfile, item.project].filter(Boolean).join(" · ")} aria-label={`View ${item.name}, ${stateNames[item.state]}${item.codexProfile ? ", " + item.codexProfile : ""}`}>
         {compact ? <span className="source-icon"><Icon size={16} /></span> : item.definitionId && appearances?.[item.definitionId] ? <AgentCharacter appearance={appearances[item.definitionId]} source={item.source} state={item.state}/> : <ActivityBot source={item.source} state={item.state} />}
         <span className="activity-identity"><b>{item.name}</b>
-          <span>{compact ? [item.model, sourceNames[item.source], item.project].filter(Boolean).join(" · ") :
-            <><Icon size={13} />{item.model || sourceNames[item.source]}{item.model && <small>{sourceNames[item.source]}</small>}</>}</span>
+          <span>{compact ? [item.model, source, item.project].filter(Boolean).join(" · ") :
+            <><Icon size={13} />{item.model || source}{item.model && <small>{source}</small>}</>}</span>
         </span>
         <span className="activity-outcome"><span className="activity-state"><StateIcon size={13} />{stateNames[item.state]}</span>
           {compact && <time dateTime={new Date(branch.latest).toISOString()}>{elapsed(branch.latest, now)}</time>}
@@ -243,7 +244,7 @@ export function ActivityDetail({ item, onClose, onRun, permissions }: {
       <header>
         <div>
           <h2 id={titleId}>{item.name}</h2>
-          <p>{[item.model, sourceNames[item.source], stateNames[item.state], item.project].filter(Boolean).join(" · ")}</p>
+          <p>{[item.model, activitySourceLabel(item), stateNames[item.state], item.project].filter(Boolean).join(" · ")}</p>
         </div>
         {onRun && item.runId && item.agentId && <button type="button" onClick={onRun} style={{ marginLeft: "auto" }}
           aria-label="Open run conversation" title="Open run conversation"><MessageSquareText size={16}/></button>}

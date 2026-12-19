@@ -1,0 +1,14 @@
+{
+  "name": "@agent-control/personal-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test worker.test.mjs",
+    "check": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261208.1",
+    "wrangler": "4.173.1",
+    "ws": "8.23.2"
+  }
+}

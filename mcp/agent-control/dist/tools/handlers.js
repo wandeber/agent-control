@@ -1,3 +1,4 @@
+import { codexAccountChoices } from "../usage/codex-cli-profiles.js";
 import { launchFlowTool, launchWorkerTool, requesterOptions } from "./launch.js";
 import { attachWorkerTool } from "./attach.js";
 import { parseDurationMs } from "../core/duration.js";
@@ -57,6 +58,7 @@ export async function handleTool(controller, name, input, signal) {
         case "flow_decision": return controller.recordFlowDecision({ flowInstanceId: String(input.flow_instance_id), key: String(input.key), value: input.value, reason: String(input.reason), expectedRevision: Number(input.expected_revision), artifactKey: maybeString(input.artifact_key), artifactDigest: maybeString(input.artifact_digest), packageManifestDigest: maybeString(input.package_manifest_digest), agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });
         case "flow_evidence": return controller.executeFlowEvidence({ flowInstanceId: String(input.flow_instance_id), key: String(input.key), request: input.request, stepInstanceId: maybeString(input.step_instance_id), agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });
         case "run_ack": return controller.acknowledgeRunEvents({ wakeOn: input.wake_on, runId: String(input.run_id), observerAgentId: String(input.observer_agent_id), cursor: String(input.cursor), agentToken: maybeString(input.agent_token), adminKey: maybeString(input.admin_key) });
+        case "codex_accounts": return { accounts: await codexAccountChoices() };
         case "worker_launch": return launchWorkerTool(controller, input);
         case "worker_attach": return attachWorkerTool(controller, input);
         case "flow_launch": return launchFlowTool(controller, input);

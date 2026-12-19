@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isPublic, jsonRecord, label, localDb, orderedMessages, publicMessage, recentSignal, record } from "./local.js";
 import { activityTool, mergeActivityTools } from "./tool-messages.js";
+import { openCodeTaskReader } from "./opencode-tasks.js";
 import { DELIVERY_WINDOW_MS } from "./types.js";
 // OpenCode 1 lists requests per server and project. Only poll the loopback
 // endpoint that launched a live worker, never a URL inferred from chat data.
@@ -167,6 +168,7 @@ function indexedSessions(path, live, now, since) {
         const hasPluginStorage = v2 && !!db.prepare("select 1 from sqlite_master where type='table' and name='kv'").get();
         const rows = db.prepare(`select id, parent_id, title, directory, time_updated,
       case when json_valid(model) then json_extract(model,'$.id') end as model,
+      case when json_valid(model) then json_extract(model,'$.providerID') end as provider,
       ${hasMetadata ? "case when json_valid(metadata) then json_extract(metadata,'$.openchamber.goal.status')='active' end" : "null"} as chamber_goal_active,
       ${hasPluginStorage ? `(select case when json_valid(value) then json_extract(value,'$.status')='active' end
         from kv where key=? || s.id)` : "null"} as opencode_goal_active,
@@ -179,6 +181,7 @@ function indexedSessions(path, live, now, since) {
           time_updated as updated from session_message where session_id=? and type in ('assistant','user','idle') order by seq desc limit 1`
             : `select json_extract(data,'$.finish') as finish, json_extract(data,'$.error.name') as error,
           time_updated as updated from message where session_id=? order by time_created desc, id desc limit 1`);
+        const readTasks = openCodeTaskReader(db, v2);
         const sessions = new Map(rows.map(row => [row.id, row]));
         const items = new Map();
         function visit(row) {
@@ -188,10 +191,11 @@ function indexedSessions(path, live, now, since) {
             items.set(row.id, {
                 id: `openchamber:${row.id}`, source: "openchamber",
                 parentId: row.parent_id ? `openchamber:${row.parent_id}` : undefined,
-                name: label(row.title) || defaultAgentName(row.id), model: label(row.model) || undefined,
+                name: label(row.title) || defaultAgentName(row.id), model: label(row.model) || undefined, provider: label(row.provider) || undefined,
                 directory: row.directory, updatedAt: Math.max(row.time_updated, latest?.updated ?? 0, row.time_busy ?? 0, row.time_idle ?? 0),
                 ...(live?.get(row.id) ?? { state: persistedState(row, latest, now) }),
                 goalActive: (row.chamber_goal_active === 1 || row.opencode_goal_active === 1) || undefined,
+                tasks: readTasks?.(row.id),
                 agentId: row.agentId ?? undefined, runId: row.runId ?? undefined,
                 messages: (before, includeTools) => messages(path, row.id, v2, before, includeTools)
             });

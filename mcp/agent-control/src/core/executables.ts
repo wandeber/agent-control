@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { accessSync, existsSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
 import { ControllerError } from "./errors.js";
 
-export const desktopCodexBinary = "/Applications/ChatGPT.app/Contents/Resources/codex";
+const desktopCli = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+export const desktopCodexBinary = existsSync(desktopCli) ? desktopCli : "/Applications/ChatGPT.app/Contents/Resources/codex";
 
 function executableFile(file: string): string | undefined {
   try {
@@ -43,7 +44,7 @@ export function findCodexExecutable(command = process.env.AGENT_CONTROL_CODEX_CL
     if (bundled) return bundled;
   }
   const onPath = findExecutable("codex");
-  if (onPath || process.platform !== "win32") return onPath;
+  if (onPath || process.platform !== "win32") return onPath ?? executableFile(join(homedir(), ".local", "bin", "codex"));
   const local = process.env.LOCALAPPDATA;
   const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
   const standalone = join(codexHome, "packages", "standalone", "current", "bin", "codex.exe");

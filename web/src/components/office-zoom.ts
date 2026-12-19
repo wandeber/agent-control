@@ -97,7 +97,7 @@ export function useOfficeZoom(id: string | undefined, count: number, paused: boo
     if (!scene || paused) return;
     const keys = (event: KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented || event.repeat) return;
-      if ((event.target as Element)?.closest?.("input,textarea,select,[contenteditable=true],.office-popover,.question-inbox,dialog")) return;
+      if ((event.target as Element)?.closest?.("input,textarea,select,[contenteditable=true],.office-popover,.question-inbox,dialog,[data-office-viewport]")) return;
       if (event.key === "-" || event.key === "+" || event.key === "=") {
         event.preventDefault();
         zoom(event.key === "-");
@@ -106,7 +106,7 @@ export function useOfficeZoom(id: string | undefined, count: number, paused: boo
     let delta = 0;
     let last = 0;
     const wheel = (event: WheelEvent) => {
-      if (!event.ctrlKey || event.metaKey || (event.target as Element).closest("dialog,.office-popover")) return;
+      if (!event.ctrlKey || event.metaKey || (event.target as Element).closest("dialog,.office-popover,[data-office-viewport]")) return;
       event.preventDefault();
       if (event.timeStamp - last > 180) delta = 0;
       last = event.timeStamp;
@@ -118,7 +118,7 @@ export function useOfficeZoom(id: string | undefined, count: number, paused: boo
     let initial = 0;
     let target: string | undefined;
     const start = (event: TouchEvent) => {
-      initial = event.touches.length === 2 ? span(event.touches) : 0;
+      initial = event.touches.length === 2 && !(event.target as Element).closest("[data-office-viewport]") ? span(event.touches) : 0;
       if (initial) {
         const [a,b] = event.touches;
         target = departmentAt(document.elementFromPoint((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2));

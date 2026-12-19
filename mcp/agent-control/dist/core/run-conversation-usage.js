@@ -1,3 +1,4 @@
+import { boundAccount } from "../adapters/codex-account.js";
 import { codexRunUsageWithEvidence } from "../adapters/codex-run-usage.js";
 import { RunWakePolicy } from "./run-wake-policy.js";
 const passive = (role) => role === "observer" || role === "orchestrator";
@@ -51,7 +52,7 @@ export class RunConversationUsage {
         const baseline = agent.backend_handle?.usage_baseline;
         let observed;
         try {
-            observed = codexRunUsageWithEvidence(thread, window.start, window.end, baseline?.rollout_path);
+            observed = codexRunUsageWithEvidence(thread, window.start, window.end, baseline?.rollout_path, boundAccount(agent.backend_handle)?.home);
         }
         catch {
             return cached;

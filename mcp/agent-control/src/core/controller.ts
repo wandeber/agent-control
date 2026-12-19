@@ -1,3 +1,5 @@
+import type { QuotaContinuation } from "../usage/codex-recovery.js";
+import { boundAccount } from "../adapters/codex-account.js";
 import { codexInboxThread } from "../activity/codex.js";
 import { ActivityMonitor } from "../activity/monitor.js";
 import { NativeInbox } from "./native-inbox.js";
@@ -421,7 +423,7 @@ export class AgentController {
       try {
         const threadId = agent.backend === "codex-cli" && typeof handle.dir === "string"
           ? JSON.parse(readFileSync(join(handle.dir, "state.json"), "utf8")).thread_id : handle.thread_id;
-        const session = typeof threadId === "string" ? readCodexSession(threadId) : null;
+        const session = typeof threadId === "string" ? readCodexSession(threadId, boundAccount(handle)?.home) : null;
         for (const message of [...(session?.messages ?? [])].reverse()) {
           let candidate: AgentActivity | null = null;
           if (message.role === "assistant" && message.metadata?.type === "text") {
@@ -5750,14 +5752,14 @@ export class AgentController {
 
   // A browser conversation has no worker brief. Keep the user's prompt intact
   // in both the native history and the Agent Control journal.
-  async startChat(input: { directory: string; backend: "pi-rpc" | "codex-cli"; title: string; text: string;
+  async startChat(input: { codexAccount?: string; directory: string; backend: "pi-rpc" | "codex-cli"; title: string; text: string;
     model: string; provider: string; effort?: string; sandbox: "read_only" | "workspace" }) {
     const run = this.createRun({ title: input.title, repoDir: input.directory });
     const model = input.backend === "pi-rpc" ? input.provider + "/" + input.model : input.model;
     const agent = this.registerAgent({ runId: run.run_id, repoDir: input.directory, role: "chat",
       backend: input.backend, title: input.title, model });
     return this.startAgentExecution({ agentId: agent.agent_id, prompt: input.text, model,
-      metadata: { sandbox: input.sandbox, model_provider: input.provider, reasoning_effort: input.effort } });
+      metadata: { ...(input.codexAccount ? { codex_account: input.codexAccount } : {}), sandbox: input.sandbox, model_provider: input.provider, reasoning_effort: input.effort } });
   }
 
   async startAgent(input: Parameters<AgentController["startAgentExecution"]>[0] & RequesterInput): Promise<AgentStartResult> {
@@ -6418,10 +6420,14 @@ export class AgentController {
     return this.sendMessage(agentId, message, undefined, currentMcpThreadId());
   }
 
-  async sendMessage(agentId: string, message: string, selection?: { model: string; provider: string; effort?: string }, sourceThreadId?: string): Promise<AgentSendResult> {
+  async sendMessage(agentId: string, message: string, selection?: { model: string; provider: string; effort?: string }, sourceThreadId?: string, recovery?: QuotaContinuation): Promise<AgentSendResult> {
     const existing = this.getAgent(agentId);
     const agent = existing.backend === "codex-session"
       ? await this.refreshAgentStatus(agentId) : existing;
+    if (recovery && (Number(agent.backend_handle?.manual_stop_at) >= recovery.startedAt ||
+        existing.work_generation !== agent.work_generation || !["codex-session", "codex-cli"].includes(agent.backend))) {
+      throw new ControllerError("Quota recovery was superseded.", "unsupported_operation");
+    }
     if (this.isAttachedParticipant(agent) && agent.backend !== "codex-session") {
       const adapter = this.adapters.get(agent.backend);
       if (!adapter.stageNotification) throw new ControllerError("Safe notification staging is unavailable.", "unsupported_operation");
@@ -6509,6 +6515,7 @@ export class AgentController {
       const input = {
         message,
         metadata: { agentToken: this.issueAgentToken(agentId),
+          ...(recovery ? { quota_recovery: recovery } : {}),
           ...(sourceThreadId && agent.backend === "pi-rpc" ? { source_thread_id: sourceThreadId } : {}),
           ...(agent.backend === "codex-session" && this.store.db.name !== ":memory:" ? {
             dispatch_fence: { database: this.store.db.name, agent_id: agentId, run_id: agent.run_id }
@@ -7389,6 +7396,9 @@ export class AgentController {
     mode: "graceful" | "interrupt" | "kill" = "graceful"
   ): Promise<AgentStopResult> {
     let agent = this.getAgent(agentId);
+    if (["codex-session", "codex-cli"].includes(agent.backend) && agent.backend_handle) {
+      agent = this.store.updateAgent(agentId, { backendHandle: { ...agent.backend_handle, manual_stop_at: Date.now() } });
+    }
     if (mode === "interrupt") {
       if (this.hasDurableStopIntent(agent)) this.assertNewWorkAllowed(agent.run_id, "agent_send_message", agent);
       if (agent.backend === "codex-session") agent = await this.refreshAgentStatus(agentId);

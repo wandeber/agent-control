@@ -1,11 +1,60 @@
+import { createInterface } from "node:readline";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { startStaticWebServer } from "./mcp/agent-control/dist/cli/web.js";
 import { startControlServer } from "./mcp/agent-control/dist/control-server.js";
+import { credentialsRoot } from "./mcp/agent-control/dist/core/paths.js";
+import { TelegramKeychainAccessError } from "./mcp/agent-control/dist/rooms/telegram-room.js";
+import { createWindowsTelegramStorage } from "./mcp/agent-control/dist/rooms/telegram-windows.js";
 
 // Rust owns this child and its stdin. Losing the parent must not orphan a console.
 const [port, apiPort] = process.argv.slice(2).map(Number);
 const host = "localhost";
+const telegramKeychain = process.platform === "darwin" && process.env.AGENT_CONTROL_TELEGRAM_KEYCHAIN === "1";
+delete process.env.AGENT_CONTROL_TELEGRAM_KEYCHAIN;
+delete process.env.AGENT_CONTROL_TELEGRAM_API_ID;
+delete process.env.AGENT_CONTROL_TELEGRAM_API_HASH;
 let web, api, stopping = false;
+
+// Only the parent app can service EventKit requests. IDs let a timed-out
+// permission dialog finish without being mistaken for a later refresh.
+const nativeRequests = new Map();
+let requestId = 0;
+const input = createInterface({ input: process.stdin });
+input.on("line", line => {
+  const end = line.indexOf(":");
+  const pending = nativeRequests.get(line.slice(0, end));
+  if (pending) pending(line.slice(end + 1));
+});
+async function requestNative(kind, query, timeout) {
+  if (nativeRequests.size >= 8) throw new Error("Too many native requests.");
+  const id = String(++requestId);
+  let timer;
+  try {
+    const data = await new Promise((resolve, reject) => {
+      if (timeout !== undefined) timer = setTimeout(() => reject(new Error("The native service did not respond.")), timeout);
+      nativeRequests.set(id, resolve);
+      process.stdout.write(kind + ":" + id + ":" + JSON.stringify(query) + "\n");
+    });
+    return JSON.parse(data);
+  } finally {
+    clearTimeout(timer);
+    nativeRequests.delete(id);
+  }
+}
+function localCalendar(query) {
+  return requestNative("calendar", query, query.requestAccess ? 65000 : 15000);
+}
+const telegramAccount = createHash("sha256").update(credentialsRoot()).digest("hex");
+const windowsTelegram = createWindowsTelegramStorage(telegramAccount);
+async function telegramRegistration(operation, project) {
+  // Keep the explicit authorization in flight until macOS answers, even if the user takes a while.
+  const result = await requestNative("telegram-registration", { account: telegramAccount, operation, project }, operation === "authorize" ? undefined : 5000);
+  if (result?.authorizationRequired === true) throw new TelegramKeychainAccessError();
+  if (result?.ok !== true) throw new Error("The Telegram registration is unavailable in Keychain.");
+  return result.project ?? undefined;
+}
+
 async function stop() {
   if (stopping) return;
   stopping = true;
@@ -22,7 +71,15 @@ async function stop() {
 
 try {
   web = await startStaticWebServer({ host, port, rootDir: join(import.meta.dirname, "web-runtime") });
-  api = await startControlServer({ host, port: apiPort, uiOrigin: "http://localhost:" + port, desktop: true });
+  api = await startControlServer({ host, port: apiPort, uiOrigin: "http://localhost:" + port, desktop: true,
+    telegramRegistration: telegramKeychain ? {
+      read: () => telegramRegistration("read"),
+      authorize: () => telegramRegistration("authorize"),
+      write: project => telegramRegistration("write", project),
+      remove: () => telegramRegistration("remove")
+    } : windowsTelegram?.registration,
+    telegramState: windowsTelegram?.state,
+    localCalendar: process.platform === "darwin" ? localCalendar : undefined });
   if (process.env.AGENT_CONTROL_DESKTOP_TRACE) {
     web.once("request", () => console.error("Desktop received the first web request."));
     const observe = (request, response) => {
